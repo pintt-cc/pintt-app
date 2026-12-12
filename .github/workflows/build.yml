@@ -25,7 +25,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
       - run: python3 scripts/brand-check.py
       - run: cargo test --workspace
@@ -34,16 +34,16 @@ jobs:
     runs-on: ubuntu-24.04
     container: mcr.microsoft.com/playwright:v1.49.1-noble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 建置介面並跑爆版檢查（5 種寬度 × 2 種字級）
         working-directory: ui
         run: npm ci --no-audit --no-fund && npm run build && node check/layout.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ui-dist
           path: ui/dist
           retention-days: 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: failure()
         with:
           name: layout-screenshots
@@ -57,8 +57,8 @@ jobs:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with:
           name: ui-dist
           path: ui/dist
@@ -72,7 +72,7 @@ jobs:
       - name: 建置
         working-directory: app/src-tauri
         run: cargo tauri build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: desktop-${{ runner.os }}
           path: |
@@ -90,12 +90,12 @@ jobs:
     env:
       NDK_VERSION: "27.2.12479018"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
         with:
           name: ui-dist
           path: ui/dist
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -110,7 +110,7 @@ jobs:
       - name: 建置 APK（除錯簽章）
         working-directory: app/src-tauri
         run: cargo tauri android build --debug --apk --target aarch64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: android-apk
           path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
