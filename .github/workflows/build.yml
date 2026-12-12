@@ -71,7 +71,8 @@ jobs:
       - run: cargo install tauri-cli --version "^2" --locked
       - name: 建置
         working-directory: app/src-tauri
-        run: cargo tauri build
+        shell: bash
+        run: sh ../../scripts/ci-run.sh cargo tauri build
       - uses: actions/upload-artifact@v5
         with:
           name: desktop-${{ runner.os }}
@@ -109,7 +110,10 @@ jobs:
       - run: sh scripts/android-gen.sh
       - name: 建置 APK（除錯簽章）
         working-directory: app/src-tauri
-        run: cargo tauri android build --debug --apk --target aarch64
+        env:
+          # 不產生除錯符號：APK 和編譯快取小很多（和 scripts/app-android.sh 相同）
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: sh ../../scripts/ci-run.sh cargo tauri android build --debug --apk --target aarch64
       - uses: actions/upload-artifact@v5
         with:
           name: android-apk
