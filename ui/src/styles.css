@@ -1,0 +1,109 @@
+/* 版面與元件。顏色、字型、間距一律用 theme.css 的變數，這裡不能寫顏色值（爆版檢查會擋）。 */
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); }
+body { font-size: 1rem; line-height: 1.45; -webkit-text-size-adjust: 100%; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+/* ── 版面積木（只有這裡可以寫排法） ── */
+.l-stack { display: flex; flex-direction: column; min-width: 0; }
+.l-row { display: flex; flex-direction: row; align-items: center; min-width: 0; }
+.l-row > * { flex: none; white-space: nowrap; }
+.l-row > .l-grow { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.l-row > .l-grow.l-nofill { flex: 0 1 auto; }
+.l-row.l-top { align-items: flex-start; }
+.l-row > .l-end { margin-left: auto; display: flex; align-items: center; gap: var(--s2); }
+.l-flow { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; }
+.l-flow > * { flex: none; max-width: 100%; white-space: nowrap; }
+.l-split { display: flex; flex-direction: row; min-width: 0; }
+.l-split > * { flex: 1 1 0; min-width: 0; overflow: hidden; }
+
+/* ── 文字 ── */
+.t { display: block; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
+.t[data-lines="1"] { white-space: nowrap; text-overflow: ellipsis; }
+.t[data-lines="all"] { white-space: pre-wrap; }
+.t[data-lines="2"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.t-s { font-size: 0.8125rem; line-height: 1.4; }
+.t-m { font-size: 1rem; line-height: 1.45; }
+.t-l { font-size: 1.25rem; line-height: 1.35; }
+.t-bold { font-weight: 650; }
+.tone-muted { color: var(--muted); }
+.tone-accent { color: var(--accent); }
+.tone-up { color: var(--up); }
+.tone-down { color: var(--down); }
+
+/* ── 畫面 ── */
+/* 寬螢幕：內容是置中的一欄（Threads 網頁版的做法），不拉滿整個視窗 */
+.screen { min-height: 100dvh; display: flex; flex-direction: column; max-width: 40rem; margin: 0 auto; }
+@media (min-width: 42rem) { .screen { border-left: 1px solid var(--line); border-right: 1px solid var(--line); } }
+.top { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: var(--s3) var(--s4); padding-top: max(var(--s3), env(safe-area-inset-top)); }
+.feed { flex: 1; }
+.item { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); contain: layout paint; }
+.chip { font-size: 0.75rem; line-height: 1.4; padding: 0 var(--s2); border-radius: 999px; background: var(--chip); color: var(--muted); }
+.icon-btn { width: 2.5rem; height: 2.5rem; display: grid; place-items: center; border-radius: 999px; }
+.icon-btn:active { background: var(--chip); }
+.tabs { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.tab { display: flex; flex-direction: column; align-items: center; gap: 0.125rem; padding: var(--s2) var(--s1); color: var(--muted); }
+.tab[aria-current="page"] { color: var(--text); }
+.tab .t { text-align: center; max-width: 100%; }
+/* 分頁太窄（例如系統字體放大）時只顯示圖示，不顯示被截成「熱…」的文字 */
+.tab { container-type: inline-size; }
+@container (max-width: 3.75rem) { .tab .t { display: none; } }
+svg.icon { width: 1.5rem; height: 1.5rem; flex: none; }
+
+/* ── 文章頁 ── */
+.art-head { padding: var(--s4); border-bottom: 1px solid var(--line); }
+.art-body { padding: var(--s4); border-bottom: 1px solid var(--line); }
+.art-body .blank { height: 0.75em; }
+.replies-head { padding: var(--s3) var(--s4); }
+.reply { padding: var(--s2) var(--s4); contain: layout paint; }
+.reply .t { line-height: 1.5; }
+.tag { width: 1.75rem; height: 1.75rem; border-radius: 999px; display: grid; place-items: center; font-size: 0.8125rem; font-weight: 650; background: var(--chip); color: var(--muted); }
+.tag-push { color: var(--up); }
+.tag-boo { color: var(--accent); }
+.note { padding: var(--s2) var(--s4) var(--s2) 3.25rem; }
+.more { display: block; width: calc(100% - 2 * var(--s4)); margin: var(--s3) var(--s4); padding: var(--s3); border-radius: 999px; background: var(--chip); }
+.composer { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); padding: var(--s2) var(--s4); padding-bottom: max(var(--s2), env(safe-area-inset-bottom)); }
+.pill { padding: var(--s1) var(--s3); border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.pill.pill-on { background: var(--text); color: var(--bg); border-color: var(--text); }
+.pill:disabled { opacity: 0.4; cursor: default; }
+.rating { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); }
+.post-body { font: inherit; font-size: 1rem; display: block; width: 100%; min-width: 0; min-height: 14rem; padding: var(--s2) var(--s3); border-radius: 0.75rem; border: 1px solid var(--line); background: var(--chip); color: var(--text); resize: vertical; white-space: pre-wrap; }
+.post-preview { padding: var(--s3); border-radius: 0.75rem; background: var(--chip); max-height: 50vh; overflow-y: auto; }
+.push-input { font: inherit; font-size: 1rem; display: block; width: 100%; min-width: 0; padding: var(--s2) var(--s3); border-radius: 999px; border: 1px solid var(--line); background: var(--chip); color: var(--text); }
+
+/* ── 表單（登入、看板） ── */
+.form { padding: var(--s4); }
+.field { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.field input, .field select { font: inherit; font-size: 1rem; width: 100%; min-width: 0; padding: var(--s2) var(--s3); border-radius: 0.75rem; border: 1px solid var(--line); background: var(--chip); color: var(--text); }
+.field input:focus, .field select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.check { display: flex; gap: var(--s2); align-items: flex-start; min-width: 0; }
+.check input { flex: none; width: 1.125rem; height: 1.125rem; margin-top: 0.125rem; }
+.check .t { flex: 1 1 auto; min-width: 0; }
+.btn { display: block; width: 100%; padding: var(--s3); border-radius: 999px; background: var(--text); color: var(--bg); text-align: center; }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.btn-quiet { background: var(--chip); color: var(--text); }
+.link { padding: var(--s1) 0; }
+.row-btn { display: block; width: 100%; text-align: left; padding: var(--s3) 0; border-bottom: 1px solid var(--line); min-width: 0; }
+
+/* ── 狀態列 ── */
+.notice { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); background: var(--chip); }
+.notice-error { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.form .notice { border-radius: 0.75rem; border: 0; }
+
+/* ── 終端機畫面：只有這一塊可以左右捲；每列 80 欄的格子，中文佔 2 欄（不靠字型寬度） ── */
+.term-scroll { overflow-x: auto; background: var(--term-0); }
+.term { padding: var(--s3); font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.35; width: max-content; }
+.term-row { display: grid; grid-template-columns: repeat(80, 0.6em); white-space: pre; }
+.term-row > span { text-align: center; overflow: hidden; }
+.term-row > .w2 { grid-column: span 2; }
+/* PTT 的 8 色；粗體 = 亮色 */
+.f0 { color: var(--term-0); } .f1 { color: var(--term-1); } .f2 { color: var(--term-2); } .f3 { color: var(--term-3); }
+.f4 { color: var(--term-4); } .f5 { color: var(--term-5); } .f6 { color: var(--term-6); } .f7 { color: var(--term-7); }
+.f0.hi { color: var(--term-hi-0); } .f1.hi { color: var(--term-hi-1); } .f2.hi { color: var(--term-hi-2); } .f3.hi { color: var(--term-hi-3); }
+.f4.hi { color: var(--term-hi-4); } .f5.hi { color: var(--term-hi-5); } .f6.hi { color: var(--term-hi-6); } .f7.hi { color: var(--term-hi-7); }
+.b0 { background: var(--term-0); } .b1 { background: var(--term-1); } .b2 { background: var(--term-2); } .b3 { background: var(--term-3); }
+.b4 { background: var(--term-4); } .b5 { background: var(--term-5); } .b6 { background: var(--term-6); } .b7 { background: var(--term-7); }

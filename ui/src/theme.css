@@ -1,0 +1,51 @@
+/* 主題：所有顏色、字型、間距都在這裡定義成變數，元件只用變數。
+   下游專案換主題時，在這個檔案之後載入自己的變數覆寫即可，不用改元件。
+   淺色、深色兩套；尺寸一律 rem，跟著系統字體大小縮放。 */
+:root {
+  --bg: #ffffff;
+  --text: #101114;
+  --muted: #6b7078;
+  --line: #e7e8eb;
+  --chip: #f1f2f4;
+  --accent: #d93036;
+  --up: #1a7f37;
+  --down: #8a8f98;
+  --s0: 0;
+  --s1: 0.25rem;
+  --s2: 0.5rem;
+  --s3: 0.75rem;
+  --s4: 1rem;
+  --s6: 1.5rem;
+  --font: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK TC", monospace;
+  color-scheme: light dark;
+  /* 終端機模式的 16 色（PTT 的 ANSI 色碼），不分深淺色 */
+  --term-0: #000;
+  --term-1: #a00;
+  --term-2: #0a0;
+  --term-3: #a50;
+  --term-4: #00a;
+  --term-5: #a0a;
+  --term-6: #0aa;
+  --term-7: #aaa;
+  --term-hi-0: #555;
+  --term-hi-1: #f55;
+  --term-hi-2: #5f5;
+  --term-hi-3: #ff5;
+  --term-hi-4: #55f;
+  --term-hi-5: #f5f;
+  --term-hi-6: #5ff;
+  --term-hi-7: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101114;
+    --text: #f1f2f4;
+    --muted: #9298a2;
+    --line: #26282d;
+    --chip: #1c1e22;
+    --accent: #ff5a5f;
+    --up: #4cc26b;
+    --down: #7d838c;
+  }
+}

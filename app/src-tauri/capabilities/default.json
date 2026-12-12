@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主視窗的權限：只開 Tauri 核心的基本功能，App 自己的指令（load_list 等）預設可用",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,39 @@
+[package]
+name = "ptt-core"
+version = "0.1.0"
+edition = "2024"
+description = "PTT 客戶端核心：連線、終端機畫面、畫面辨識、本機快取"
+license = "Apache-2.0"
+
+[features]
+default = ["ssh", "store", "web"]
+# 連線流程（登入、看板、文章）；不含 SSH 時可用劇本連線測試
+session = ["dep:tokio"]
+ssh = ["session", "dep:russh", "tokio/net"]
+store = ["dep:rusqlite", "dep:serde_json"]
+# 抓 www.ptt.cc 網頁（解析不需要這個功能）
+web = ["dep:reqwest", "dep:tokio"]
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = "2"
+encoding_rs = "0.8"
+regex = "1"
+scraper = "0.29"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "0.9"
+russh = { version = "0.66", optional = true }
+tokio = { version = "1", features = ["time", "sync"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "gzip"], optional = true }
+rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+serde_json = { version = "1", optional = true }
+
+# Android：reqwest 預設的系統憑證驗證（rustls-platform-verifier）要從 Java 那邊初始化，否則一連 HTTPS 就當掉
+# （2026-12-12 在模擬器實測）。改用 Mozilla 維護的根憑證清單（webpki-roots）自己組 TLS 設定
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }

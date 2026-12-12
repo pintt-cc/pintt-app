@@ -1,0 +1,32 @@
+[package]
+name = "pintt-app"
+version = "0.1.0"
+edition = "2024"
+description = "PTT 客戶端的 Tauri 外殼：只放平台相關的部分，功能都在 ptt-core"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "pintt_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 載入打包進 App 的介面（ui/dist），而不是開發伺服器。tauri build 會自動開；直接 cargo build 也要開。
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ptt-core = { path = "../../crates/ptt-core" }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 手機版用系統瀏覽器開 term.ptt.cc（Tauri 手機版不支援多視窗）
+tauri-plugin-opener = "2"
+
+# 系統鑰匙圈：macOS Keychain、Windows 認證管理員、Linux 核心鑰匙圈（只有桌面版；Android 用 Keystore，見 src/secret.rs）
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }

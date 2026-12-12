@@ -1,0 +1,13 @@
+[package]
+name = "ptt-cli"
+version = "0.1.0"
+edition = "2024"
+description = "在命令列測試 ptt-core（實測用）"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ptt-core = { path = "../ptt-core" }
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time", "io-std"] }

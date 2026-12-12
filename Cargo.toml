@@ -1,0 +1,5 @@
+[workspace]
+resolver = "3"
+members = ["crates/ptt-core", "crates/ptt-cli"]
+# App 外殼需要 GTK／WebKit 等系統函式庫，獨立編譯（scripts/app-linux.sh），不影響核心測試
+exclude = ["app/src-tauri"]

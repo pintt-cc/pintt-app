@@ -1,0 +1,220 @@
+//! 畫面辨識：依規則檔判斷目前是哪個畫面、畫面上有什麼提示。
+//!
+//! 規則只能對應到這裡列出的畫面與提示（`Page`、`Prompt`）；規則檔裡程式不認得的 id 會被略過，
+//! 所以新版規則檔給舊版 App 也不會出錯。都不符合就是 `Page::Unknown`，App 改顯示終端機畫面。
+
+use crate::term::{Term, ROWS};
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    MainMenu,
+    BoardList,
+    BoardClass,
+    ArticleList,
+    Article,
+    Editor,
+    MailBox,
+    /// 信件列表（【郵件選單】）
+    MailList,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prompt {
+    Account,
+    Password,
+    WrongPassword,
+    NoSuchUser,
+    TwoFactor,
+    DuplicateLogin,
+    DeleteFailedLogins,
+    /// 選推／噓／→
+    Push,
+    /// 推文輸入列（新版留言框；舊版由程式依帳號判斷）
+    CommentInput,
+    /// 新版留言框的多行模式
+    CommentArea,
+    ConfirmSend,
+    GiveUp,
+    ForceComment,
+    AngelAnonymous,
+    /// 說明這次只能用 →
+    ArrowOnly,
+    /// 發文：選文章類別、輸入標題、編輯器存檔確認、選簽名檔、發文成功
+    PostCategory,
+    PostTitle,
+    SaveFile,
+    Signature,
+    PostDone,
+    /// 回文：回應到哪裡、要不要用原標題、要不要引用原文
+    ReplyTo,
+    KeepTitle,
+    Quote,
+    /// 信箱是空的（「您沒有來信」，也帶著按任意鍵繼續）
+    NoMail,
+    /// 寄信：收件人、主題、超過免費額度要付 Ptt 幣、要不要自存底稿、「信件已寄出」
+    MailRecipient,
+    MailTitle,
+    MailQuota,
+    MailBackup,
+    MailSent,
+    Overloaded,
+    /// 過渡畫面（例如「登入中，請稍候」）：不按鍵，等下一個畫面
+    PleaseWait,
+    PressAnyKey,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Where {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Match {
+    contains: Option<String>,
+    starts_with: Option<String>,
+}
+
+impl Match {
+    fn hit(&self, line: &str) -> bool {
+        let t = line.trim_start();
+        self.contains.as_deref().is_some_and(|s| line.contains(s))
+            || self.starts_with.as_deref().is_some_and(|s| t.starts_with(s))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PageRule {
+    id: Page,
+    #[serde(rename = "where")]
+    at: Where,
+    #[serde(flatten)]
+    m: Match,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PromptRule {
+    id: Prompt,
+    #[serde(flatten)]
+    m: Match,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Rules {
+    pub version: u32,
+    #[serde(default)]
+    page: Vec<PageRule>,
+    #[serde(default)]
+    prompt: Vec<PromptRule>,
+}
+
+/// 內建規則（App 第一次啟動、還沒下載到線上規則時用）
+pub const DEFAULT_RULES: &str = include_str!("../rules/default.toml");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recognized {
+    pub page: Page,
+    /// 最下面那個提示，以及它在第幾列
+    pub prompt: Option<(Prompt, usize)>,
+}
+
+impl Rules {
+    pub fn parse(src: &str) -> Result<Rules, toml::de::Error> {
+        let mut r: Rules = toml::from_str(src)?;
+        r.page.retain(|p| p.id != Page::Unknown && (p.m.contains.is_some() || p.m.starts_with.is_some()));
+        r.prompt.retain(|p| p.id != Prompt::Unknown && (p.m.contains.is_some() || p.m.starts_with.is_some()));
+        Ok(r)
+    }
+
+    pub fn builtin() -> Rules {
+        Rules::parse(DEFAULT_RULES).expect("內建規則必須合法")
+    }
+
+    pub fn recognize_lines(&self, lines: &[String]) -> Recognized {
+        let top = lines.first().map(String::as_str).unwrap_or("");
+        let bottom = lines.last().map(String::as_str).unwrap_or("");
+        let page = self
+            .page
+            .iter()
+            .find(|r| r.m.hit(if r.at == Where::Top { top } else { bottom }))
+            .map(|r| r.id)
+            .unwrap_or(Page::Unknown);
+        let prompt = lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, line)| self.prompt.iter().find(|r| r.m.hit(line)).map(|r| (r.id, i)));
+        Recognized { page, prompt }
+    }
+
+    /// 畫面上有沒有某個提示（不只最下面那個）；回傳那一列
+    pub fn find_prompt(&self, lines: &[String], id: Prompt) -> Option<usize> {
+        lines.iter().rposition(|line| self.prompt.iter().find(|r| r.m.hit(line)).is_some_and(|r| r.id == id))
+    }
+
+    pub fn recognize(&self, term: &Term) -> Recognized {
+        let lines: Vec<String> = (0..ROWS).map(|r| term.row_text(r)).collect();
+        self.recognize_lines(&lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(top: &str, mid: &[(usize, &str)], bottom: &str) -> Vec<String> {
+        let mut v = vec![String::new(); ROWS];
+        v[0] = top.into();
+        for (i, s) in mid {
+            v[*i] = (*s).into();
+        }
+        v[ROWS - 1] = bottom.into();
+        v
+    }
+
+    #[test]
+    fn builtin_rules_parse() {
+        let r = Rules::builtin();
+        assert_eq!(r.version, 1);
+        assert!(r.page.len() >= 8 && r.prompt.len() >= 10);
+    }
+
+    #[test]
+    fn article_is_decided_by_the_bottom_row_first() {
+        let r = Rules::builtin();
+        let s = screen("作者 abc  看板 Stock", &[], "  瀏覽 第 1/3 頁 ( 33%)  目前顯示: 第 01~22 行");
+        assert_eq!(r.recognize_lines(&s).page, Page::Article);
+    }
+
+    #[test]
+    fn top_row_titles() {
+        let r = Rules::builtin();
+        assert_eq!(r.recognize_lines(&screen("【主功能表】   批踢踢實業坊", &[], "")).page, Page::MainMenu);
+        assert_eq!(r.recognize_lines(&screen("【板主:abc】  股票  看板《Stock》", &[], "")).page, Page::ArticleList);
+        assert_eq!(r.recognize_lines(&screen("nothing here", &[], "")).page, Page::Unknown);
+    }
+
+    #[test]
+    fn bottom_most_prompt_wins() {
+        let r = Rules::builtin();
+        let s = screen("", &[(20, "請輸入代號，或以 guest 參觀，或以 new 註冊:"), (21, "請輸入您的密碼:")], "");
+        assert_eq!(r.recognize_lines(&s).prompt, Some((Prompt::Password, 21)));
+    }
+
+    #[test]
+    fn unknown_ids_are_ignored() {
+        let r = Rules::parse(
+            "version = 2\n[[page]]\nid = \"future_screen\"\nwhere = \"top\"\ncontains = \"x\"\n[[prompt]]\nid = \"new_prompt\"\ncontains = \"y\"\n",
+        )
+        .unwrap();
+        assert!(r.page.is_empty() && r.prompt.is_empty());
+    }
+}

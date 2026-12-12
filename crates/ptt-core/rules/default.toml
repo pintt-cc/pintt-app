@@ -1,0 +1,223 @@
+# 畫面辨識規則。只描述「畫面上出現什麼文字 → 是哪個畫面／哪個提示」，
+# 不含按鍵或腳本：要對畫面做什麼由程式內建的動作決定（App Store 審核 2.5.2）。
+#
+# PTT 改畫面時只要改這個檔；程式不認得的 id 會被略過，所以舊版 App 讀到新規則也不會壞。
+#
+# page：整個畫面是什麼。依序比對，第一條符合的勝出。
+#   where = "top"（第一列）、"bottom"（最後一列）
+#   contains / starts_with：比對的文字（已解碼成 Unicode，Big5 與 UTF-8 模式通用）
+# prompt：畫面上的提示句。由下往上找，最下面那列符合的勝出（提示總是蓋在畫面最下方）。
+# source：這條規則對應 PTT 原始碼（github.com/ptt/pttbbs）的哪裡，方便日後查證。
+
+version = 1
+
+[[page]]
+id = "article"
+where = "bottom"
+starts_with = "瀏覽"
+source = "mbbsd/pmore.c 狀態列"
+
+[[page]]
+id = "editor"
+where = "bottom"
+contains = "編輯文章"
+source = "mbbsd/edit.c 狀態列"
+
+[[page]]
+id = "main_menu"
+where = "top"
+contains = "【主功能表】"
+
+[[page]]
+id = "board_list"
+where = "top"
+contains = "【看板列表】"
+
+[[page]]
+id = "board_class"
+where = "top"
+contains = "【分類看板】"
+
+[[page]]
+id = "mail_box"
+where = "top"
+contains = "【私人信件區】"
+
+[[page]]
+id = "mail_list"
+where = "top"
+contains = "【郵件選單】"
+source = "mbbsd/mail.c mailtitle()"
+
+[[prompt]]
+id = "no_mail"
+contains = "您沒有來信"
+
+[[page]]
+id = "article_list"
+where = "top"
+contains = "看板《"
+
+[[page]]
+id = "article_list"
+where = "top"
+contains = "系列《"
+
+[[prompt]]
+id = "account"
+contains = "請輸入代號"
+source = "mbbsd/mbbsd.c login_query()"
+
+[[prompt]]
+id = "password"
+contains = "請輸入您的密碼"
+source = "mbbsd/mbbsd.c login_query()"
+
+[[prompt]]
+id = "wrong_password"
+contains = "密碼不對"
+
+[[prompt]]
+id = "no_such_user"
+contains = "無此帳號"
+
+[[prompt]]
+id = "two_factor"
+contains = "兩階段"
+source = "mbbsd/mbbsd.c checkuser_2fa()（字樣由 Big5 原始碼解讀，待實測確認）"
+
+[[prompt]]
+id = "duplicate_login"
+contains = "您想刪除其他重複登入的連線嗎"
+source = "mbbsd/mbbsd.c multi_user_check()"
+
+[[prompt]]
+id = "delete_failed_logins"
+contains = "您要刪除以上錯誤嘗試的記錄嗎"
+
+# ── 推文（mbbsd/bbs.c comment()）──
+# 選推／噓／→（單鍵，不用 Enter）
+[[prompt]]
+id = "push"
+contains = "您覺得這篇文章"
+source = "mbbsd/bbs.c comment()"
+
+# 新版留言框（nest）：多行模式。要放在 comment_input 前面（同一列先比對到的規則勝出）
+[[prompt]]
+id = "comment_area"
+contains = "^X送出"
+source = "mbbsd/vtuikit.c vtextarea()"
+
+# 新版留言框（nest）：單行輸入。舊版的輸入列是「推 帳號: 」，由程式依帳號判斷
+[[prompt]]
+id = "comment_input"
+contains = "請輸入留言"
+
+[[prompt]]
+id = "comment_input"
+contains = "請輸入推文"
+
+# 送出前確認：舊版「確定[y/N]:」、新版「確定要送出嗎？[y/N]:」
+[[prompt]]
+id = "confirm_send"
+contains = "確定[y/N]"
+
+[[prompt]]
+id = "confirm_send"
+contains = "確定要送出嗎"
+
+[[prompt]]
+id = "give_up"
+contains = "確定要放棄嗎"
+
+[[prompt]]
+id = "force_comment"
+contains = "要以管理身份強制"
+
+[[prompt]]
+id = "angel_anonymous"
+contains = "小天使匿名"
+
+# ── 發文（mbbsd/bbs.c do_post_article()、mbbsd/edit.c write_file()）──
+# 選文章類別：「種類：1.問題 2.建議 …(1-8或不選)」
+[[prompt]]
+id = "post_category"
+contains = "或不選)"
+source = "mbbsd/bbs.c do_post_article()"
+
+[[prompt]]
+id = "post_title"
+starts_with = "標題："
+
+[[prompt]]
+id = "save_file"
+contains = "確定要儲存檔案嗎"
+source = "mbbsd/edit.c write_file()"
+
+[[prompt]]
+id = "signature"
+contains = "請選擇簽名檔"
+
+# 回文：「▲ 回應至 (F)看板 (M)作者信箱 (B)二者皆是 (Q)取消？[F]」、「採用原標題[Y/n]?」、「請問要引用原文嗎」
+[[prompt]]
+id = "reply_to"
+contains = "回應至"
+source = "mbbsd/bbs.c do_generalboardreply()"
+
+[[prompt]]
+id = "keep_title"
+contains = "採用原標題"
+source = "mbbsd/bbs.c do_reply_title()"
+
+[[prompt]]
+id = "quote"
+contains = "要引用原文嗎"
+source = "mbbsd/edit.c edit_quote_into()"
+
+[[prompt]]
+id = "post_done"
+contains = "順利貼出佈告"
+
+# 寄信（mbbsd/mail.c m_send()、mail_ui_send()、mail_precheck_quota()、hold_mail_prompt()、mail_ui_send_result()）
+[[prompt]]
+id = "mail_recipient"
+contains = "請輸入使用者代號"
+source = "include/common.h MSG_UID"
+
+[[prompt]]
+id = "mail_title"
+starts_with = "主題："
+
+[[prompt]]
+id = "mail_quota"
+contains = "Ptt幣，確定繼續"
+
+[[prompt]]
+id = "mail_backup"
+contains = "是否自存底稿"
+
+[[prompt]]
+id = "mail_sent"
+contains = "信件已寄出"
+
+# 不能推／噓、只能用 → 的說明（時間太近、作者本人、已評分過）
+[[prompt]]
+id = "arrow_only"
+contains = "使用 → 加註方式"
+
+[[prompt]]
+id = "arrow_only"
+contains = "使用留言方式"
+
+[[prompt]]
+id = "overloaded"
+contains = "程式耗用過多"
+
+# 過渡畫面：不要按鍵，等下一個畫面（2026-12-11 在 PTT2 實測：送出密碼後先出現「登入中，請稍候...」）
+[[prompt]]
+id = "please_wait"
+contains = "請稍候"
+
+[[prompt]]
+id = "press_any_key"
+contains = "按任意鍵繼續"

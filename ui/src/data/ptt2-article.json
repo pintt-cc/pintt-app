@@ -1,0 +1,93 @@
+{
+  "header": {
+    "author": "ptt000001",
+    "nick": "",
+    "board": "Test",
+    "title": "[么吉] 推文管理測試",
+    "time": "Thu Dec 10 19:04:47 2026"
+  },
+  "body": [
+    {
+      "kind": "body",
+      "value": ""
+    },
+    {
+      "kind": "body",
+      "value": "發在這邊的推文會被板主無情管理"
+    },
+    {
+      "kind": "body",
+      "value": ""
+    },
+    {
+      "kind": "body",
+      "value": "規則是想管就管"
+    },
+    {
+      "kind": "body",
+      "value": ""
+    },
+    {
+      "kind": "body",
+      "value": "--"
+    },
+    {
+      "kind": "body",
+      "value": ""
+    },
+    {
+      "kind": "body",
+      "value": "  借我么吉一下嘛 > <"
+    },
+    {
+      "kind": "body",
+      "value": ""
+    },
+    {
+      "kind": "body",
+      "value": "--"
+    },
+    {
+      "kind": "meta",
+      "value": "※ 發信站: 批踢踢兔(ptt2.cc), 來自: 198.51.100.142 (臺灣)"
+    }
+  ],
+  "replies": [
+    {
+      "kind": "reply",
+      "user": "ptt000001",
+      "text": "留言已移除 (delete test)",
+      "time": "12/10 19:05",
+      "ip": null,
+      "floor": 1,
+      "removed": true
+    },
+    {
+      "kind": "reply",
+      "user": "ptt000001",
+      "text": "原來連續的推文會被一起管理嗎",
+      "time": "12/10 19:06",
+      "ip": null,
+      "floor": 2,
+      "removed": false
+    },
+    {
+      "kind": "reply",
+      "user": "ptt000008",
+      "text": "文章模式 標題旁邊的推文量似乎是看每次登入時的推文而定連續推文的話旁邊數字不會改變，要重新登入後推文會再次計算",
+      "time": "12/10 21:30",
+      "ip": null,
+      "floor": 3,
+      "removed": false
+    },
+    {
+      "kind": "reply",
+      "user": "ptt00009",
+      "text": ">>2 對，是整段推文會被移除。也符合一般社群的行為模式",
+      "time": "12/10 22:18",
+      "ip": null,
+      "floor": 4,
+      "removed": false
+    }
+  ]
+}
