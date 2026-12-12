@@ -28,6 +28,8 @@ export default function SelfTest() {
         </Grow>
         <Text lines={1}>y</Text>
       </Row>
+      {/* 太小的按鈕 → 點擊目標太小 */}
+      <button style={{ width: "12px", height: "12px", padding: 0 }} aria-label="太小的按鈕" />
       {/* 標了一行卻被改成可以換行 → 超過行數 */}
       <Text lines={1} style={{ whiteSpace: "normal" }}>
         {"這段文字會換行".repeat(20)}

@@ -12,6 +12,10 @@ export type ArticleRef = { number: number | null; title: string; pid: string | n
 export type WebPage = { list: ArticleList; prev_page: number | null };
 export type DataSet = "ptt2" | "extreme";
 export type LoginResult = "ok" | "need_otp";
+/** App 外殼推來的事件（Rust 的 AppEvent） */
+export type AppEvent = { type: "water_ball"; from: string; text: string } | { type: "new_mail" } | { type: "screen"; view: TermView };
+/** 看板內搜尋：標題關鍵字、作者帳號、推文數（負數是噓文數） */
+export type SearchQuery = { kind: "title"; value: string } | { kind: "author"; value: string } | { kind: "pushes"; value: number };
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -80,9 +84,42 @@ export const api = {
     return { ...l, items: l.items.filter((i) => !i.pinned).map((i) => ({ ...i, number: (i.number ?? 0) - 17, cursor: false })) };
   },
 
-  /** 推文（使用者按下確定送出後）；回傳重讀的文章 */
-  push: async (board: string, number: number | null, title: string, kind: "push" | "boo" | "arrow", text: string): Promise<Article> => {
-    if (inTauri) return invoke("push", { board, number, title, kind, text });
+  /** 訂閱 App 外殼推來的事件（水球、新信、終端機畫面）。瀏覽器裡 ?ball=1 時模擬一顆水球和新信 */
+  subscribe: async (onEvent: (e: AppEvent) => void): Promise<void> => {
+    if (!inTauri) {
+      if (q.get("ball")) {
+        setTimeout(() => onEvent({ type: "water_ball", from: "ptt000002", text: "晚上吃什麼？這是一則比較長的水球，用來看會不會擠爆畫面" }), 50);
+        setTimeout(() => onEvent({ type: "new_mail" }), 80);
+      }
+      return;
+    }
+    const { Channel } = await import("@tauri-apps/api/core");
+    const channel = new Channel<AppEvent>();
+    channel.onmessage = onEvent;
+    await invoke("subscribe", { channel });
+  },
+
+  /** 終端機畫面打開時，請 App 外殼在畫面一變就推過來 */
+  watchScreen: (on: boolean): Promise<void> => (inTauri ? invoke("watch_screen", { on }) : Promise.resolve()),
+
+  /** 看板內搜尋（標題、作者、推文數）；回傳搜尋結果。結果的編號只能拿來 openSearchResult */
+  search: async (board: string, query: SearchQuery): Promise<ArticleList> => {
+    if (inTauri) return invoke("search", { board, query });
+    await wait(300);
+    const l = await sampleList();
+    return q.get("search") === "empty" ? { ...l, items: [] } : { ...l, items: l.items.filter((i) => !i.pinned).slice(-6) };
+  },
+
+  /** 打開搜尋結果的第 number 篇（PTT 必須還在搜尋模式） */
+  openSearchResult: async (board: string, number: number): Promise<Article> =>
+    inTauri ? invoke("open_search_result", { board, number }) : sampleArticle(),
+
+  /** 用文章代碼（例如 1h6HI5wa）打開文章 */
+  openByAid: async (board: string, aid: string): Promise<Article> => (inTauri ? invoke("open_by_aid", { board, aid }) : sampleArticle()),
+
+  /** 推文（使用者按下確定送出後）；回傳重讀的文章。pid：從搜尋結果打開的文章用文章代碼指定 */
+  push: async (board: string, number: number | null, title: string, kind: "push" | "boo" | "arrow", text: string, pid: string | null = null): Promise<Article> => {
+    if (inTauri) return invoke("push", { board, number, title, pid, kind, text });
     await wait(500);
     const a = await sampleArticle();
     return { ...a, replies: [...a.replies, { kind, user: "you", text, time: "12/12 12:00", ip: null, floor: null, removed: false }] } as Article;
@@ -122,15 +159,15 @@ export const api = {
   },
 
   /** 回文到看板（不引用原文、用原標題）；number 為 null 是置底文章，用 title 找 */
-  reply: async (board: string, number: number | null, title: string, body: string): Promise<number | null> => {
-    if (inTauri) return invoke("reply", { board, number, title, body });
+  reply: async (board: string, number: number | null, title: string, body: string, pid: string | null = null): Promise<number | null> => {
+    if (inTauri) return invoke("reply", { board, number, title, pid, body });
     await wait(500);
     return 20026;
   },
 
   /** 評分（PTT2）：回傳 PTT 的結果訊息 */
-  rate: async (board: string, number: number | null, title: string, rating: "up" | "down" | "clear"): Promise<string> => {
-    if (inTauri) return invoke("rate", { board, number, title, rating });
+  rate: async (board: string, number: number | null, title: string, rating: "up" | "down" | "clear", pid: string | null = null): Promise<string> => {
+    if (inTauri) return invoke("rate", { board, number, title, pid, rating });
     await wait(300);
     return { up: "已推", down: "已噓", clear: "已取消評分" }[rating];
   },

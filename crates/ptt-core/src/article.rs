@@ -153,6 +153,9 @@ pub struct Article {
     /// 第一則推文之前的內容（內文與 ※ 系統訊息）
     pub body: Vec<Line>,
     pub replies: Vec<Reply>,
+    /// 文章檔名（M.1645588921.A.70E），從內文的「※ 文章網址」取得；舊快取沒有這欄
+    #[serde(default)]
+    pub pid: Option<String>,
 }
 
 /// 一則推文。kind：push（推）、boo（噓）、arrow（→）、reply（新格式留言）、
@@ -226,7 +229,16 @@ pub fn assemble(pages: &[Page]) -> Article {
     while matches!(body.last(), Some(Line::Body(s)) if s.trim().is_empty()) {
         body.pop();
     }
-    Article { header, body, replies }
+    let pid = pid_of(&body);
+    Article { header, body, replies, pid }
+}
+
+/// 內文裡最後一行「※ 文章網址」的檔名（轉錄文章裡可能還引了原文的網址，取最後一行才是這篇）
+pub fn pid_of(body: &[Line]) -> Option<String> {
+    body.iter().rev().find_map(|l| match l {
+        Line::Meta(s) | Line::Body(s) if s.contains("文章網址") => crate::aid::pid_in(s),
+        _ => None,
+    })
 }
 
 #[cfg(test)]

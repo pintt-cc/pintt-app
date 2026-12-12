@@ -56,6 +56,8 @@ pub enum Prompt {
     Quote,
     /// 信箱是空的（「您沒有來信」，也帶著按任意鍵繼續）
     NoMail,
+    /// 看板內搜尋的輸入列（標題、作者、推文數、文章代碼）
+    SearchInput,
     /// 寄信：收件人、主題、超過免費額度要付 Ptt 幣、要不要自存底稿、「信件已寄出」
     MailRecipient,
     MailTitle,
@@ -114,6 +116,21 @@ pub struct Rules {
     page: Vec<PageRule>,
     #[serde(default)]
     prompt: Vec<PromptRule>,
+    /// 水球（別人丟來的即時訊息）：畫在最下面一列、蓋掉原本的狀態列（mbbsd/chat.c format_write_alert()）。
+    /// 舊的規則檔沒有這一項時用預設的「★ 開頭」
+    #[serde(default = "default_water_ball")]
+    water_ball: Match,
+    /// 有新信：第一列中間換成「你有新信件」（mbbsd/menu.c redraw_title()）
+    #[serde(default = "default_new_mail")]
+    new_mail: Match,
+}
+
+fn default_new_mail() -> Match {
+    Match { contains: Some("你有新信件".into()), starts_with: None }
+}
+
+fn default_water_ball() -> Match {
+    Match { contains: None, starts_with: Some("★".into()) }
 }
 
 /// 內建規則（App 第一次啟動、還沒下載到線上規則時用）
@@ -132,6 +149,16 @@ impl Rules {
         r.page.retain(|p| p.id != Page::Unknown && (p.m.contains.is_some() || p.m.starts_with.is_some()));
         r.prompt.retain(|p| p.id != Prompt::Unknown && (p.m.contains.is_some() || p.m.starts_with.is_some()));
         Ok(r)
+    }
+
+    /// 第一列是不是在說有新信
+    pub fn says_new_mail(&self, top: &str) -> bool {
+        self.new_mail.hit(top)
+    }
+
+    /// 這一列是不是水球
+    pub fn is_water_ball(&self, line: &str) -> bool {
+        self.water_ball.hit(line)
     }
 
     pub fn builtin() -> Rules {

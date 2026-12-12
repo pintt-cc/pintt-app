@@ -15,6 +15,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
+# 正式版縮小體積（Tauri 官方建議：https://v2.tauri.app/concept/size/）。
+# panic = "abort"：Rust 端 panic 會直接結束 App，而不是讓一個指令默默失敗
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

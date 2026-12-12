@@ -8,6 +8,7 @@ import { Flow, Grow, Row, Stack, Text } from "../ui/layout";
 import { IconBack } from "../ui/icons";
 import type { Cell } from "../types";
 import { KEY_BAR, keyToBytes } from "../data/keys";
+import { errorText } from "../data/errors";
 
 export type TermView = { rows: Cell[][]; cursor: [number, number] };
 
@@ -33,6 +34,7 @@ export default function TerminalScreen({
   onKeys,
   onPoll,
   onBack,
+  subscribe,
 }: {
   view: TermView;
   /** 送鍵，回傳新畫面 */
@@ -40,6 +42,8 @@ export default function TerminalScreen({
   /** 不送鍵，只取新畫面（PTT 主動送來的，例如水球） */
   onPoll: () => Promise<TermView>;
   onBack: () => void;
+  /** App 外殼會主動推新畫面時給：訂閱、回傳取消訂閱。沒給就每 2 秒輪詢一次 */
+  subscribe?: (onScreen: (v: TermView) => void) => () => void;
 }) {
   const [screen, setScreen] = useState(view);
   const [text, setText] = useState("");
@@ -56,7 +60,7 @@ export default function TerminalScreen({
       setScreen(await onKeys(keys));
       setError("");
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
     } finally {
       busy.current = false;
       if (queue.current) void flush();
@@ -67,8 +71,13 @@ export default function TerminalScreen({
     void flush();
   };
 
-  // 每 2 秒看看 PTT 有沒有主動送來東西
+  // PTT 主動送來的東西（水球、即時推文）：App 外殼會推就用推的，不然每 2 秒輪詢
   useEffect(() => {
+    if (subscribe) {
+      return subscribe((v) => {
+        if (!busy.current) setScreen(v);
+      });
+    }
     const t = setInterval(() => {
       if (busy.current) return;
       busy.current = true;

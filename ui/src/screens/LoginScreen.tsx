@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { Stack, Text } from "../ui/layout";
 import { api, type Site } from "../data/source";
+import { errorText } from "../data/errors";
 
 export default function LoginScreen({ onDone, allowWeb = true }: { onDone: (site: Site) => void; allowWeb?: boolean }) {
   const [site, setSite] = useState<Site>("ptt2.cc");
@@ -43,7 +44,7 @@ export default function LoginScreen({ onDone, allowWeb = true }: { onDone: (site
       if (r === "need_otp") setOtp("");
       else onDone(site);
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
       setOtp(null);
     } finally {
       setBusy(false);

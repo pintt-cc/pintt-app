@@ -103,10 +103,20 @@ pub fn parse_row(line: &str) -> Option<ListItem> {
     })
 }
 
-/// 解析整個畫面；第一列沒有「看板《…》」就不是文章列表
+/// 第一列右邊的板名標記：一般是「看板《板名》」，搜尋模式（按 / a Z 等之後）是「系列《板名》」
+/// （mbbsd/menu.c redraw_title()）。有新信時第一列中間會換成「你有新信件」，左右兩段不變
+const TITLE_TAILS: [&str; 2] = ["看板《", "系列《"];
+
+/// 是不是在搜尋模式（列表只列出符合條件的文章）
+pub fn searching(lines: &[String]) -> bool {
+    lines.first().is_some_and(|t| t.contains("系列《"))
+}
+
+/// 解析整個畫面；第一列沒有「看板《…》」或「系列《…》」就不是文章列表
 pub fn parse(lines: &[String]) -> Option<ArticleList> {
     let top = lines.first()?;
-    let start = top.rfind("看板《")? + "看板《".len();
+    let (pos, tail) = TITLE_TAILS.iter().filter_map(|t| top.rfind(t).map(|p| (p, *t))).max_by_key(|(p, _)| *p)?;
+    let start = pos + tail.len();
     let end = top[start..].find('》')? + start;
     let board = top[start..end].to_string();
     let items = lines.iter().skip(3).filter_map(|l| parse_row(l)).collect();

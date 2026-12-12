@@ -179,11 +179,22 @@ pub enum Rating {
     Clear,
 }
 
-/// 要操作哪一篇：一般文章用編號，置底文章用標題
+/// 要操作哪一篇：一般文章用編號，置底文章用標題，從搜尋結果打開的文章用文章代碼（AID）。
+/// 搜尋模式下的編號是「搜尋結果裡的第幾篇」，所以搜尋模式下不接受編號（見 Error::SearchMode）
 #[derive(Clone, Debug)]
 pub enum Target {
     Number(u32),
     Pinned(String),
+    Aid(String),
+}
+
+/// 看板內搜尋（mbbsd/read.c）：標題關鍵字（/）、作者帳號（a）、推文數（Z，負數是噓文數）
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum Search {
+    Title(String),
+    Author(String),
+    Pushes(i32),
 }
 
 /// 這個帳號一則推文最多幾欄
@@ -281,11 +292,51 @@ pub enum Error {
     PostTemplate,
     #[error("PTT 沒有寄出這封信：{0}")]
     MailRefused(String),
+    #[error("目前在搜尋結果裡，編號指的是搜尋結果的第幾篇，App 不會用編號操作，以免指到別篇")]
+    SearchMode,
+    #[error("找不到這篇文章：{0}")]
+    NoSuchArticle(String),
+    #[error("搜尋失敗：{0}")]
+    SearchFailed(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    /// 錯誤的種類（固定的英文名稱），給介面決定怎麼顯示，例如要不要提供「重試」
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Error::WrongPassword => "wrong_password",
+            Error::NeedOtp => "need_otp",
+            Error::OtpFailed => "otp_failed",
+            Error::Overloaded => "overloaded",
+            Error::TooManyLogins => "too_many_logins",
+            Error::NoSuchBoard(_) => "no_such_board",
+            Error::Unexpected => "unexpected",
+            Error::Timeout(_) => "timeout",
+            Error::NotLoggedIn => "not_logged_in",
+            Error::Closed => "closed",
+            Error::HostKey(_) => "host_key",
+            Error::Connect(_) => "connect",
+            Error::Unreachable(_) => "unreachable",
+            Error::NotHere => "not_here",
+            Error::BadText(_) => "bad_text",
+            Error::PushRefused(_) => "push_refused",
+            Error::ArrowOnly(_) => "arrow_only",
+            Error::BooNotAllowed => "boo_not_allowed",
+            Error::RateRefused(_) => "rate_refused",
+            Error::NoRating => "no_rating",
+            Error::TextMismatch => "text_mismatch",
+            Error::BadPost(_) => "bad_post",
+            Error::PostRefused(_) => "post_refused",
+            Error::PostTemplate => "post_template",
+            Error::MailRefused(_) => "mail_refused",
+            Error::SearchMode => "search_mode",
+            Error::NoSuchArticle(_) => "no_such_article",
+            Error::SearchFailed(_) => "search_failed",
+        }
+    }
+
     /// 逾時時標明是哪一步
     fn at(self, step: &'static str) -> Error {
         match self {
@@ -382,11 +433,57 @@ pub struct Client {
     gap: Duration,
     /// 登入的帳號（認舊版推文輸入列「推 帳號: 」用）
     user: Option<String>,
+    /// 最下面一列被水球蓋掉之前的樣子，以及當時其他 23 列的雜湊（畫面沒變才拿來認畫面）
+    bottom_before_ball: Option<(u64, String)>,
+    /// 已經處理過（按鍵關掉）的那顆水球那一列，避免重複按
+    ball_handled: Option<String>,
+    /// 收到、還沒被拿走的水球
+    water_balls: Vec<WaterBall>,
+}
+
+/// 別人丟來的水球
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct WaterBall {
+    pub from: String,
+    pub text: String,
+}
+
+/// 關掉水球用的鍵：PTT 畫出水球後等一個鍵、而且會吃掉它（mbbsd/chat.c chat_on_write_deliver()）。
+/// Ctrl-L 會被全站的重繪熱鍵攔走、關不掉；Ctrl-] 在編輯器以外沒有任何作用（docs/tech/cmd_keys.md：保留給 telnet）
+const DISMISS_BALL: &[u8] = b"\x1d";
+
+/// 畫面幾列文字的雜湊（判斷「其他列有沒有變」用）
+fn rows_hash(rows: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rows.hash(&mut h);
+    h.finish()
+}
+
+/// 「★寄件人 訊息」拆成寄件人與訊息
+fn parse_water_ball(line: &str) -> WaterBall {
+    let t = line.trim().trim_start_matches('★');
+    let (from, text) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+    WaterBall { from: from.to_string(), text: text.trim().to_string() }
 }
 
 impl Client {
     pub fn new(conn: Conn, rules: Rules) -> Client {
-        Client { conn, term: Term::new(), rules, logged_in: false, awaiting_otp: false, last_send: None, generation: 0, utf8_allowed: false, gap: MIN_GAP, user: None }
+        Client {
+            conn,
+            term: Term::new(),
+            rules,
+            logged_in: false,
+            awaiting_otp: false,
+            last_send: None,
+            generation: 0,
+            utf8_allowed: false,
+            gap: MIN_GAP,
+            user: None,
+            bottom_before_ball: None,
+            ball_handled: None,
+            water_balls: Vec::new(),
+        }
     }
 
     /// 連 SSH。`pins` 是已知的主機金鑰指紋；空的代表第一次連線（呼叫端要把回傳的指紋存起來，之後比對）
@@ -449,11 +546,56 @@ impl Client {
     }
 
     pub fn recognize(&self) -> Recognized {
-        self.rules.recognize(&self.term)
+        self.rules.recognize_lines(&self.lines())
     }
 
+    /// 畫面每收到一段資料就加一：數字變了代表畫面可能變了
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 有沒有新信：第一列是選單或列表的標題列（【…】開頭）時才看得出來，其他畫面（例如文章裡）是 None
+    pub fn has_new_mail(&self) -> Option<bool> {
+        let top = self.term.row_text(0);
+        top.trim_start().starts_with('【').then(|| self.rules.says_new_mail(&top))
+    }
+
+    /// 收到、還沒被拿走的水球（拿走後清空）
+    pub fn take_water_balls(&mut self) -> Vec<WaterBall> {
+        std::mem::take(&mut self.water_balls)
+    }
+
+    /// 畫面文字。最下面一列被水球蓋住、而且其他列都沒變時，用被蓋掉之前的那一列（PTT 要等下次重畫才會蓋回去）
     fn lines(&self) -> Vec<String> {
-        (0..ROWS).map(|r| self.term.row_text(r)).collect()
+        let mut lines: Vec<String> = (0..ROWS).map(|r| self.term.row_text(r)).collect();
+        if self.rules.is_water_ball(&lines[ROWS - 1]) {
+            if let Some((hash, bottom)) = &self.bottom_before_ball {
+                if *hash == rows_hash(&lines[..ROWS - 1]) {
+                    lines[ROWS - 1] = bottom.clone();
+                }
+            }
+        }
+        lines
+    }
+
+    /// 最下面一列是水球、而且還沒處理：記下來，不在編輯器時按一個沒有作用的鍵把它關掉（PTT 正在等這個鍵）。
+    /// 編輯中 PTT 不會等（mbbsd/chat.c can_pop_wmsg_ui()），而且 Ctrl-] 在編輯器是「到檔首」，不按。回傳有沒有按鍵
+    async fn handle_water_ball(&mut self) -> Result<bool> {
+        let bottom = self.term.row_text(ROWS - 1);
+        if !self.rules.is_water_ball(&bottom) {
+            self.ball_handled = None;
+            return Ok(false);
+        }
+        if self.ball_handled.as_deref() == Some(bottom.as_str()) {
+            return Ok(false);
+        }
+        self.water_balls.push(parse_water_ball(&bottom));
+        self.ball_handled = Some(bottom);
+        if self.recognize().page == Page::Editor {
+            return Ok(false);
+        }
+        self.send(DISMISS_BALL).await?;
+        Ok(true)
     }
 
     async fn send(&mut self, bytes: &[u8]) -> Result<()> {
@@ -479,6 +621,12 @@ impl Client {
         }
         self.term.feed(bytes);
         self.generation += 1;
+        // 記下最下面一列「還不是水球」時的樣子
+        let bottom = self.term.row_text(ROWS - 1);
+        if !self.rules.is_water_ball(&bottom) {
+            let rest: Vec<String> = (0..ROWS - 1).map(|r| self.term.row_text(r)).collect();
+            self.bottom_before_ball = Some((rows_hash(&rest), bottom));
+        }
     }
 
     /// 收資料直到「比 `since` 新、而且安靜下來」，或超過期限
@@ -496,7 +644,13 @@ impl Client {
                         self.conn.send(&replies).await?;
                     }
                 }
-                None if self.generation > since => return Ok(()),
+                None if self.generation > since => {
+                    // 安靜下來了：最下面若是水球就先關掉，再等一下（PTT 可能接著重畫）
+                    if self.handle_water_ball().await? {
+                        continue;
+                    }
+                    return Ok(());
+                }
                 None => {}
             }
         }
@@ -637,6 +791,7 @@ impl Client {
             return Err(Error::NoSuchBoard(board.into()));
         }
         self.leave_article().await?;
+        self.leave_search().await?;
         // 看板列表（含我的最愛）裡的「s」只是移動游標找看板（2026-12-12 PTT2 實測）；信箱裡也不是選看板。先回主選單
         if matches!(self.recognize().page, Page::BoardList | Page::BoardClass | Page::MailBox | Page::MailList) {
             self.to_main_menu().await?;
@@ -763,6 +918,7 @@ impl Client {
     /// 列表往前翻：跳到第 `before - 1` 篇，回傳那一頁的列表（呼叫端自己合併、去重）
     pub async fn older(&mut self, before: u32) -> Result<ArticleList> {
         self.leave_article().await?;
+        self.leave_search().await?;
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
@@ -782,6 +938,156 @@ impl Client {
         }
         self.goto_number(number).await?;
         self.read_at_cursor().await
+    }
+
+    /// 現在是不是在搜尋模式（列表第一列是「系列《板名》」）
+    pub fn searching(&self) -> bool {
+        self.recognize().page == Page::ArticleList && list::searching(&self.lines())
+    }
+
+    /// 離開搜尋模式：搜尋模式下按 ← 回到完整列表（一般列表的 ← 會離開看板，所以只在搜尋模式按）
+    async fn leave_search(&mut self) -> Result<()> {
+        for _ in 0..3 {
+            if !self.searching() {
+                return Ok(());
+            }
+            self.press_until(b"\x1b[D", |r| r.page != Page::ArticleList || r.prompt.is_none()).await.map_err(|e| e.at("離開搜尋"))?;
+        }
+        if self.searching() { Err(Error::Unexpected) } else { Ok(()) }
+    }
+
+    /// 把游標移到要操作的那篇
+    async fn goto_target(&mut self, target: &Target) -> Result<()> {
+        match target {
+            Target::Number(_) if self.searching() => Err(Error::SearchMode),
+            Target::Number(n) => self.goto_number(*n).await,
+            Target::Pinned(t) => {
+                self.leave_search().await?;
+                self.goto_pinned(t).await
+            }
+            Target::Aid(aid) => self.goto_aid(aid).await,
+        }
+    }
+
+    /// 用文章代碼把游標移到那篇（mbbsd/read.c：# →「搜尋文章代碼(AID): #」）。
+    /// 搜尋模式下不能用，先離開。PTT 會記錄這種查詢的頻率（太頻繁會被當成爬蟲），所以只在需要時用
+    async fn goto_aid(&mut self, aid: &str) -> Result<()> {
+        if !crate::aid::is_aid(aid) {
+            return Err(Error::NoSuchArticle(format!("「{aid}」不是文章代碼")));
+        }
+        self.leave_article().await?;
+        self.leave_search().await?;
+        if self.recognize().page != Page::ArticleList {
+            return Err(Error::Unexpected);
+        }
+        self.press_quiet(b"#", Duration::from_secs(3)).await?;
+        if self.rules.find_prompt(&self.lines(), Prompt::SearchInput).is_none() {
+            return Err(Error::Unexpected);
+        }
+        self.press_quiet(aid.as_bytes(), Duration::from_secs(3)).await?;
+        if !self.search_input_shows(aid) {
+            return Err(self.cancel_search_input().await);
+        }
+        let r = self
+            .press_until(b"\r", |r| (r.page == Page::ArticleList && r.prompt.is_none()) || r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey))
+            .await
+            .map_err(|e| e.at("搜尋文章代碼"))?;
+        if r.prompt.is_some() {
+            let msg = self.message_text();
+            self.close_messages().await?;
+            return Err(Error::NoSuchArticle(msg));
+        }
+        if list::parse(&self.lines()).and_then(|l| l.cursor().cloned()).is_none() {
+            return Err(Error::Unexpected);
+        }
+        Ok(())
+    }
+
+    /// 用文章代碼打開文章（搜尋「文章代碼」、從搜尋結果重新打開）
+    pub async fn read_aid(&mut self, aid: &str) -> Result<Article> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        self.goto_aid(aid).await?;
+        self.read_at_cursor().await
+    }
+
+    /// 看板內搜尋，回傳搜尋結果的列表（第一列變成「系列《板名》」，PTT 停在搜尋模式）。
+    /// 找不到時回傳空列表（PTT 回到一般列表）。每次都從完整列表開始搜（不疊加條件）。
+    /// 搜尋結果的編號只在搜尋模式下有意義：要操作某篇時用 `Target::Aid`
+    pub async fn search(&mut self, query: &Search) -> Result<ArticleList> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        let (key, text): (&[u8], String) = match query {
+            Search::Title(t) => {
+                let t = t.trim();
+                if t.is_empty() || t.chars().any(char::is_control) || !big5_ok(t) || cols_of(t) > 40 {
+                    return Err(Error::BadText("標題關鍵字不能空白、太長或有 PTT 不支援的字".into()));
+                }
+                (b"/", t.to_string())
+            }
+            Search::Author(a) => (b"a", check_user_id(a)?),
+            Search::Pushes(n) if (-100..=100).contains(n) => (b"Z", n.to_string()),
+            Search::Pushes(_) => return Err(Error::BadText("推文數要在 -100 到 100 之間".into())),
+        };
+        self.leave_article().await?;
+        self.leave_search().await?;
+        let board = match list::parse(&self.lines()) {
+            Some(l) if self.recognize().page == Page::ArticleList => l.board,
+            _ => return Err(Error::Unexpected),
+        };
+        self.press_quiet(key, Duration::from_secs(3)).await?;
+        if self.rules.find_prompt(&self.lines(), Prompt::SearchInput).is_none() {
+            return Err(Error::Unexpected);
+        }
+        self.press_quiet(text.as_bytes(), Duration::from_secs(3)).await?;
+        if !self.search_input_shows(&text) {
+            return Err(self.cancel_search_input().await);
+        }
+        let r = self
+            .press_until(b"\r", |r| (r.page == Page::ArticleList && r.prompt.is_none()) || r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey))
+            .await
+            .map_err(|e| e.at("搜尋"))?;
+        if r.prompt.is_some() {
+            let msg = self.message_text();
+            self.close_messages().await?;
+            if msg.contains("找不到符合") {
+                return Ok(ArticleList { board, items: vec![] });
+            }
+            return Err(Error::SearchFailed(msg));
+        }
+        list::parse(&self.lines()).ok_or(Error::Unexpected)
+    }
+
+    /// 搜尋的輸入列上看得到打的字
+    fn search_input_shows(&self, text: &str) -> bool {
+        let lines = self.lines();
+        self.rules.find_prompt(&lines, Prompt::SearchInput).is_some_and(|i| lines[i].contains(text))
+    }
+
+    /// 輸入列上不是要打的字：刪掉，空白按 Enter（= 取消，不搜尋）
+    async fn cancel_search_input(&mut self) -> Error {
+        if let Err(e) = self.press_quiet(&[0x08u8; 48], Duration::from_secs(2)).await {
+            return e;
+        }
+        match self.press_until(b"\r", |r| r.page == Page::ArticleList && r.prompt.is_none()).await {
+            Ok(_) => Error::TextMismatch,
+            Err(e) => e,
+        }
+    }
+
+    /// 最下面那個「按任意鍵繼續」訊息的文字
+    fn message_text(&self) -> String {
+        let lines = self.lines();
+        // 訊息可能在提示列上方（例如「找不到這個文章代碼…」在第 23 列，按任意鍵在最後一列）
+        let text: Vec<String> = lines[ROWS - 3..]
+            .iter()
+            .map(|l| l.replace("請按任意鍵繼續", "").replace("按任意鍵繼續", ""))
+            .map(|l| l.trim_matches(|c: char| c.is_whitespace() || "[]【】★◆▲:：".contains(c)).to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        text.join(" ")
     }
 
     /// 打開置底文章（沒有編號）：按 $ 到列表最底（置底都在那裡），往上找標題相符的那一列
@@ -824,10 +1130,7 @@ impl Client {
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
-        match target {
-            Target::Number(n) => self.goto_number(*n).await?,
-            Target::Pinned(t) => self.goto_pinned(t).await?,
-        }
+        self.goto_target(target).await?;
         let mut chose = false;
         let mut step = self.press_for(b"X", Client::push_step).await.map_err(|e| e.at("推文"))?;
         for _ in 0..6 {
@@ -888,10 +1191,7 @@ impl Client {
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
-        match target {
-            Target::Number(n) => self.goto_number(*n).await?,
-            Target::Pinned(t) => self.goto_pinned(t).await?,
-        }
+        self.goto_target(target).await?;
         match self.press_for(b"%", Client::push_step).await.map_err(|e| e.at("評分"))? {
             Step::Choose(line) if line.contains("取消評分") => {
                 let key: &[u8] = match rating {
@@ -938,10 +1238,7 @@ impl Client {
         if !self.logged_in || self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
-        match target {
-            Target::Number(n) => self.goto_number(*n).await?,
-            Target::Pinned(t) => self.goto_pinned(t).await?,
-        }
+        self.goto_target(target).await?;
         let mut seen = Vec::new();
         let mut step = self.press_for(b"X", Client::push_step).await?;
         seen.push(self.screen());
@@ -1056,6 +1353,7 @@ impl Client {
         let title = check_title(title)?;
         let lines = prepare_body(body)?;
         self.leave_article().await?;
+        self.leave_search().await?;
         let here = self.recognize().page == Page::ArticleList && list::parse(&self.lines()).is_some_and(|l| l.board.eq_ignore_ascii_case(board));
         if !here {
             self.enter_board(board).await?;
@@ -1111,10 +1409,7 @@ impl Client {
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
-        match target {
-            Target::Number(n) => self.goto_number(*n).await?,
-            Target::Pinned(t) => self.goto_pinned(t).await?,
-        }
+        self.goto_target(target).await?;
         // 沒有發文也沒有寄信權限時，PTT 對 y 完全沒有反應（2026-12-12 PTT2 實測；mbbsd/bbs.c 直接 return）
         self.press_quiet(b"y", Duration::from_secs(3)).await?;
         let mut step = match Client::post_step(self) {
@@ -2129,6 +2424,148 @@ mod tests {
         .await;
         assert_eq!(c.rate(&Target::Number(20024), Rating::Up).await.unwrap(), "已推");
         assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn water_ball_over_a_prompt_is_dismissed_and_kept() {
+        // 評分提示出現後，水球蓋掉最下面那一列（PTT 另外送來）。PTT 等一個鍵：按 Ctrl-] 關掉，
+        // 認畫面時用被蓋掉之前的那一列（提示還在），照常評分；水球留給介面顯示
+        let ball = "\x1b[24;1H\x1b[K★ptt000002 晚上吃什麼？".as_bytes().to_vec();
+        let mut c = in_board(vec![
+            ("%", list_with(&[(24, RATE_PROMPT)])),
+            ("", ball),
+            ("\x1d", Vec::new()),
+            ("1", list_with(&[(24, " ◆ 已推                                                      [按任意鍵繼續]")])),
+            (" ", list()),
+        ])
+        .await;
+        assert_eq!(c.rate(&Target::Number(20024), Rating::Up).await.unwrap(), "已推");
+        assert_eq!(c.take_water_balls(), vec![WaterBall { from: "ptt000002".into(), text: "晚上吃什麼？".into() }]);
+        assert!(c.take_water_balls().is_empty());
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn new_mail_notice_in_the_title_does_not_matter() {
+        // 有新信時第一列中間換成「你有新信件」（mbbsd/menu.c redraw_title()），左右兩段不變
+        let list = fixture("ptt2-article-list");
+        assert!(list.contains("[測試] 測試吧 Test bar"));
+        let mut c = client(vec![
+            ("tester00,\r", password_prompt()),
+            ("secret\r", draw(&fixture("ptt2-main-menu"))),
+            ("s", b"\x1b[24;1H".to_vec()),
+            ("Test\r", draw(&list.replace("[測試] 測試吧 Test bar", "    你有新信件         "))),
+        ]);
+        c.login("tester00", "secret", false).await.unwrap();
+        let l = c.enter_board("Test").await.unwrap();
+        assert_eq!(l.board, "Test");
+        assert!(!l.items.is_empty());
+        assert_eq!(c.has_new_mail(), Some(true));
+        assert!(done(&c));
+    }
+
+    #[test]
+    fn search_mode_list_still_parses() {
+        let lines: Vec<String> = fixture("ptt2-article-list").replace("看板《Test》", "系列《Test》").lines().map(String::from).collect();
+        let l = list::parse(&lines).expect("系列《》也是文章列表");
+        assert_eq!(l.board, "Test");
+        assert!(list::searching(&lines));
+        assert_eq!(Rules::builtin().recognize_lines(&lines).page, Page::ArticleList);
+    }
+
+    // ── 搜尋與文章代碼 ──
+    fn search_results() -> Vec<u8> {
+        draw(&fixture("ptt2-article-list").replace("看板《Test》", "系列《Test》"))
+    }
+
+    #[tokio::test]
+    async fn title_search_returns_the_result_list() {
+        let mut c = in_board(vec![
+            ("/", list_with(&[(24, "搜尋標題: ")])),
+            ("測試", list_with(&[(24, "搜尋標題: 測試")])),
+            ("\r", search_results()),
+        ])
+        .await;
+        let l = c.search(&Search::Title(" 測試 ".into())).await.unwrap();
+        assert_eq!(l.board, "Test");
+        assert!(!l.items.is_empty());
+        assert!(c.searching());
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn search_without_results_is_an_empty_list() {
+        let mut c = in_board(vec![
+            ("a", list_with(&[(24, "搜尋作者: ")])),
+            ("nobody99", list_with(&[(24, "搜尋作者: nobody99")])),
+            ("\r", list_with(&[(24, " ◆ 找不到符合條件的文章。                                   [按任意鍵繼續]")])),
+            (" ", list()),
+        ])
+        .await;
+        let l = c.search(&Search::Author("nobody99".into())).await.unwrap();
+        assert!(l.items.is_empty());
+        assert!(!c.searching());
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn numbers_are_refused_in_search_results() {
+        // 搜尋模式的編號是「搜尋結果的第幾篇」：用編號推文可能推到別篇，一律拒絕，不按任何鍵
+        let mut c = in_board(vec![
+            ("/", list_with(&[(24, "搜尋標題: ")])),
+            ("測試", list_with(&[(24, "搜尋標題: 測試")])),
+            ("\r", search_results()),
+        ])
+        .await;
+        c.search(&Search::Title("測試".into())).await.unwrap();
+        assert!(matches!(c.push(&Target::Number(20024), PushKind::Push, "推").await, Err(Error::SearchMode)));
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn article_from_search_is_reopened_by_aid() {
+        // 搜尋結果裡的文章用文章代碼指定：先 ← 離開搜尋，再 # 輸入代碼，游標跳到那篇
+        let mut c = in_board(vec![
+            ("/", list_with(&[(24, "搜尋標題: ")])),
+            ("測試", list_with(&[(24, "搜尋標題: 測試")])),
+            ("\r", search_results()),
+            ("\x1b[D", list()),
+            ("#", list_with(&[(24, "搜尋文章代碼(AID): #")])),
+            ("1h6HI5wa", list_with(&[(24, "搜尋文章代碼(AID): #1h6HI5wa")])),
+            ("\r", list()),
+            ("r", draw(&fixture("ptt2-article-new-comments"))),
+            ("q", list()),
+        ])
+        .await;
+        c.search(&Search::Title("測試".into())).await.unwrap();
+        let a = c.read_aid("1h6HI5wa").await.unwrap();
+        assert!(a.header.is_some());
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn unknown_aid() {
+        let mut c = in_board(vec![
+            ("#", list_with(&[(24, "搜尋文章代碼(AID): #")])),
+            ("1h6HI5wa", list_with(&[(24, "搜尋文章代碼(AID): #1h6HI5wa")])),
+            ("\r", list_with(&[(23, "找不到這個文章代碼(AID)，可能是文章已消失，或是你找錯看板了"), (24, "                              請按任意鍵繼續")])),
+            (" ", list()),
+        ])
+        .await;
+        match c.read_aid("1h6HI5wa").await {
+            Err(Error::NoSuchArticle(m)) => assert!(m.contains("找不到這個文章代碼"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        // 不像代碼的字串：不按任何鍵
+        assert!(matches!(c.read_aid("abc").await, Err(Error::NoSuchArticle(_))));
+        assert!(done(&c));
+    }
+
+    #[test]
+    #[cfg(feature = "store")]
+    fn search_query_from_json() {
+        let q: Search = serde_json::from_str(r#"{"kind":"pushes","value":-10}"#).unwrap();
+        assert_eq!(q, Search::Pushes(-10));
     }
 
     #[tokio::test]

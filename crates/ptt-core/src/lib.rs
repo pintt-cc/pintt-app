@@ -9,6 +9,7 @@
 //! - `store`（功能 `store`）：本機快取
 //! - `web`：讀 www.ptt.cc 網頁版（解析；抓取要功能 `web`）
 
+pub mod aid;
 pub mod article;
 pub mod boards;
 pub mod cols;

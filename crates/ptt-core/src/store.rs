@@ -185,7 +185,7 @@ mod tests {
     }
 
     fn page() -> Article {
-        Article { header: None, body: vec![Line::Body("內文".into())], replies: vec![] }
+        Article { header: None, body: vec![Line::Body("內文".into())], replies: vec![], pid: None }
     }
 
     #[test]

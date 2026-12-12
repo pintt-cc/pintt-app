@@ -1,17 +1,21 @@
 // App 本體：畫面切換與資料流程。設定與擴充點見 ./config.ts。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ArticleListScreen from "../screens/ArticleListScreen";
 import ArticleScreen from "../screens/ArticleScreen";
 import BoardsScreen, { rememberBoard, type Favorites } from "../screens/BoardsScreen";
 import LoginScreen from "../screens/LoginScreen";
 import MailScreen from "../screens/MailScreen";
 import PostScreen, { type Limits } from "../screens/PostScreen";
+import EventBar, { type EventNotice } from "../ui/EventBar";
+import type { TermView } from "../screens/TerminalScreen";
+import SearchScreen, { type SearchKind } from "../screens/SearchScreen";
 import { columns } from "../screens/Composer";
 import TerminalScreen from "../screens/TerminalScreen";
-import type { Site } from "../data/source";
+import { inTauri, type SearchQuery, type Site } from "../data/source";
 import type { Status } from "../ui/Notice";
 import type { Article, ArticleList, ListItem, MailItem } from "../types";
 import { defaultConfig, type AppConfig, type Nav, type View } from "./config";
+import { errorText } from "../data/errors";
 
 // 網址參數（給爆版檢查與開發用，App 裡不會用到）：
 //   ?screen=login|boards|list|article|terminal   直接打開某個畫面（&otp=1：登入的驗證碼步驟）
@@ -32,6 +36,8 @@ function initialView(): View {
       return { name: "terminal", back: { name: "boards" }, term: null };
     case "mail":
       return { name: "mail" };
+    case "search":
+      return { name: "search", board: "Test" };
     case "mailCompose":
       return { name: "mailCompose", to: "ptt000001", title: "Re: 回覆：關於看板申請的一些問題，以及這封信的標題非常非常長的時候", back: { name: "mail" } };
     case "compose":
@@ -102,6 +108,44 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
   const [favorites, setFavorites] = useState<Favorites>({ rows: [], loading: false, error: "" });
   const [favLoaded, setFavLoaded] = useState(false);
   const [mail, setMail] = useState<MailItem[] | null>(null);
+  // App 外殼推來的事件：水球、新信顯示在最下方；終端機畫面交給訂閱的人
+  const [notices, setNotices] = useState<EventNotice[]>([]);
+  const screenListeners = useRef(new Set<(v: TermView) => void>());
+  useEffect(() => {
+    let next = 1;
+    void api.subscribe((e) => {
+      if (e.type === "water_ball") setNotices((n) => [...n, { id: next++, kind: "ball", from: e.from, text: e.text }]);
+      else if (e.type === "new_mail") setNotices((n) => (n.some((x) => x.kind === "mail") ? n : [...n, { id: next++, kind: "mail", text: "你有新信件" }]));
+      else screenListeners.current.forEach((f) => f(e.view));
+    });
+  }, []);
+  const subscribeScreen = (f: (v: TermView) => void) => {
+    screenListeners.current.add(f);
+    void api.watchScreen(true);
+    return () => {
+      screenListeners.current.delete(f);
+      if (screenListeners.current.size === 0) void api.watchScreen(false);
+    };
+  };
+
+  /** 搜尋結果；null = 還沒搜尋 */
+  const [searchResults, setSearchResults] = useState<ListItem[] | null>(null);
+  const runSearch = async (board: string, kind: SearchKind, text: string) => {
+    // 文章代碼：直接打開那篇
+    if (kind === "aid") {
+      setArticle(null);
+      setView({ name: "article", board, number: null, title: "", pid: null, from: "aid", aid: text.replace(/^#/, "") });
+      return;
+    }
+    setStatus({ kind: "loading", text: "搜尋中…" });
+    try {
+      const query: SearchQuery = kind === "pushes" ? { kind: "pushes", value: Number(text) } : { kind, value: text };
+      setSearchResults((await api.search(board, query)).items);
+      setStatus(idle);
+    } catch (e) {
+      setStatus({ kind: "error", text: errorText(e) });
+    }
+  };
   const [postLimits, setPostLimits] = useState<Limits>({ titleCols: 46, lineCols: 78, maxLines: 300 });
   useEffect(() => {
     void api.postLimits().then(setPostLimits, () => {});
@@ -114,7 +158,7 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
       setMail(await api.mailbox());
       setStatus(idle);
     } catch (e) {
-      setStatus({ kind: "error", text: String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     }
   };
 
@@ -124,7 +168,7 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
       setArticle(await api.readMail(number));
       setStatus(idle);
     } catch (e) {
-      setStatus({ kind: "error", text: String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     }
   };
   const favKey = `favorites:${site}`;
@@ -147,7 +191,7 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
         /* 存不了只是下次慢一點 */
       }
     } catch (e) {
-      setFavorites({ rows: cached, loading: false, error: String(e) });
+      setFavorites({ rows: cached, loading: false, error: errorText(e) });
     }
   };
 
@@ -175,7 +219,7 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
         return { ...cur, items: [...cur.items, ...items.filter((i) => key(i) !== null && !have.has(key(i)))] };
       });
     } catch (e) {
-      setStatus({ kind: "error", text: String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     } finally {
       setOlderBusy(false);
     }
@@ -197,20 +241,29 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
       }
       setStatus(idle);
     } catch (e) {
-      setStatus({ kind: "error", text: String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     }
   };
 
-  const loadArticle = async (board: string, number: number | null, title: string, pid: string | null) => {
+  const loadArticle = async (board: string, number: number | null, title: string, pid: string | null, from?: "search" | "aid", aid?: string) => {
     setStatus({ kind: "loading", text: "讀取中…" });
-    const cached = await api.cachedArticle(site, board, { number, title, pid }).catch(() => null);
+    // 搜尋結果的編號不是文章編號，不拿來查快取
+    const cached = from ? null : await api.cachedArticle(site, board, { number, title, pid }).catch(() => null);
     if (cached) setArticle(cached);
     setStatus({ kind: "loading", text: cached ? "已顯示上次的內容，正在向 PTT 更新…" : "正在向 PTT 讀取文章…" });
     try {
-      setArticle(web && pid ? await api.webArticle(board, pid, false) : await api.openArticle(board, number, title));
+      setArticle(
+        from === "search" && number !== null
+          ? await api.openSearchResult(board, number)
+          : from === "aid" && aid
+            ? await api.openByAid(board, aid)
+            : web && pid
+              ? await api.webArticle(board, pid, false)
+              : await api.openArticle(board, number, title),
+      );
       setStatus(idle);
     } catch (e) {
-      setStatus({ kind: "error", text: String(e) });
+      setStatus({ kind: "error", text: errorText(e) });
     }
   };
 
@@ -219,13 +272,15 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
     if (view.name === "list") void loadList(view.board);
     if (view.name === "mail") void loadMail();
     if (view.name === "mailRead") void loadMailArticle(view.number);
-    if (view.name === "article") void loadArticle(view.board, view.number, view.title, view.pid);
+    if (view.name === "article") void loadArticle(view.board, view.number, view.title, view.pid, view.from, view.aid);
+    if (view.name === "search" && q.get("search") && searchResults === null) void runSearch(view.board, "title", "測試");
     if (view.name === "terminal" && view.term === null) void api.screen().then((term) => setView({ ...view, term }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view.name, view.name === "list" || view.name === "article" ? view.board : "", view.name === "article" ? `${view.number}/${view.title}/${view.pid}` : view.name === "mailRead" ? view.number : ""]);
+  }, [view.name, view.name === "list" || view.name === "article" ? view.board : "", view.name === "article" ? `${view.number}/${view.title}/${view.pid}/${view.from}/${view.aid}` : view.name === "mailRead" ? view.number : ""]);
 
   const toTerminal = () => setView({ name: "terminal", back: view, term: null });
 
+  const content = (() => {
   switch (view.name) {
     case "login":
       return (
@@ -275,10 +330,41 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
           onTerminal={features.terminal ? toTerminal : undefined}
           onOlder={web && prevPage === null ? undefined : () => loadOlder(view.board)}
           onPost={web || !features.post ? undefined : () => setView({ name: "compose", board: view.board })}
+          onSearch={
+            web
+              ? undefined
+              : () => {
+                  setSearchResults(null);
+                  setStatus(idle);
+                  setView({ name: "search", board: view.board });
+                }
+          }
           olderBusy={olderBusy}
         />
       );
-    case "article":
+    case "search":
+      return (
+        <SearchScreen
+          board={view.board}
+          results={searchResults}
+          status={status}
+          initial={q.get("search") ? { kind: "title", text: "測試" } : undefined}
+          onBack={() => setView({ name: "list", board: view.board })}
+          onSearch={(kind, text) => void runSearch(view.board, kind, text)}
+          onOpen={(i) => {
+            if (i.number === null) return;
+            setArticle(null);
+            setView({ name: "article", board: view.board, number: i.number, title: i.title, pid: null, from: "search" });
+          }}
+        />
+      );
+    case "article": {
+      // 從搜尋結果或用文章代碼打開的文章：推文、回文、評分都用文章代碼，不用編號
+      const viaCode = view.from !== undefined;
+      const codePid = viaCode ? (article?.pid ?? null) : null;
+      const needCode = () => {
+        if (viaCode && !codePid) throw "這篇文章找不到文章代碼，請從看板列表打開再操作";
+      };
       return (
         <ArticleScreen
           key={`${view.board}/${view.pid ?? view.number ?? view.title}`}
@@ -291,22 +377,36 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
           pushRoom={pushRoom}
           composeInitial={composeInitial()}
           onPush={async (kind, text) => {
-            setArticle(await api.push(view.board, view.number, view.title, kind, text));
+            needCode();
+            setArticle(await api.push(view.board, viaCode ? null : view.number, view.title, kind, text, codePid));
           }}
           article={article}
           board={view.board}
           status={status}
-          onBack={() => setView({ name: "list", board: view.board })}
+          onBack={() => setView(viaCode ? { name: "search", board: view.board } : { name: "list", board: view.board })}
           onReply={
-            web || !features.post
+            web || !features.post || (viaCode && !codePid)
               ? undefined
-              : () => setView({ name: "compose", board: view.board, reply: { number: view.number, title: article?.header?.title || view.title } })
+              : () =>
+                  setView({
+                    name: "compose",
+                    board: view.board,
+                    reply: { number: viaCode ? null : view.number, title: article?.header?.title || view.title, pid: codePid },
+                  })
           }
-          onRate={site === "ptt2.cc" && features.push ? (r) => api.rate(view.board, view.number, view.title, r) : undefined}
-          onRetry={() => loadArticle(view.board, view.number, view.title, view.pid)}
+          onRate={
+            site === "ptt2.cc" && features.push
+              ? (r) => {
+                  needCode();
+                  return api.rate(view.board, viaCode ? null : view.number, view.title, r, codePid);
+                }
+              : undefined
+          }
+          onRetry={() => loadArticle(view.board, view.number, view.title, view.pid, view.from, view.aid)}
           onTerminal={features.terminal ? toTerminal : undefined}
         />
       );
+    }
     case "compose":
       return (
         <PostScreen
@@ -316,7 +416,7 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
           replyTo={view.reply?.title}
           onBack={() => setView({ name: "list", board: view.board })}
           onSend={async (title, body) => {
-            if (view.reply) await api.reply(view.board, view.reply.number, view.reply.title, body);
+            if (view.reply) await api.reply(view.board, view.reply.number, view.reply.title, body, view.reply.pid ?? null);
             else await api.post(view.board, title, body);
             setList(null);
             setView({ name: "list", board: view.board });
@@ -378,12 +478,29 @@ export default function App({ config = defaultConfig }: { config?: AppConfig }) 
       );
     case "terminal":
       return view.term ? (
-        <TerminalScreen view={view.term} onKeys={api.terminalKeys} onPoll={api.screen} onBack={() => setView(view.back)} />
+        <TerminalScreen view={view.term} onKeys={api.terminalKeys} onPoll={api.screen} onBack={() => setView(view.back)} subscribe={inTauri ? subscribeScreen : undefined} />
       ) : null;
     case "custom": {
       const Screen = config.screens[view.id];
       return Screen ? <Screen nav={nav} params={view.params} source={api} back={() => setView(view.back)} /> : null;
     }
   }
+  })();
+  return (
+    <>
+      {content}
+      <EventBar
+        notices={notices}
+        onClose={(id) => setNotices((n) => n.filter((x) => x.id !== id))}
+        onOpenMail={
+          web
+            ? undefined
+            : () => {
+                setNotices((n) => n.filter((x) => x.kind !== "mail"));
+                setView({ name: "mail" });
+              }
+        }
+      />
+    </>
+  );
 }
-

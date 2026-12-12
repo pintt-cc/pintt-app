@@ -29,7 +29,8 @@ export type Reply = {
   floor: number | null;
   removed: boolean;
 };
-export type Article = { header: Header | null; body: BodyLine[]; replies: Reply[] };
+/** pid：文章檔名（M.1645588921.A.70E），從內文的「※ 文章網址」取得 */
+export type Article = { header: Header | null; body: BodyLine[]; replies: Reply[]; pid?: string | null };
 
 // 終端機畫面的一格（ptt-core term::CellView）：c 字元、w 寬 1 或 2 欄、fg／bg 顏色 0～7、b 粗體（亮色）、r 反白
 export type Cell = { c: string; w: 1 | 2; fg: number; bg: number; b: boolean; r: boolean };

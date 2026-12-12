@@ -1,6 +1,6 @@
 // 文章列表：單欄動態牆。每則：作者 · 日期（可縮）＋置底／推文數（不縮），下面是最多兩行的標題。
 import { End, Grow, Row, Stack, Text } from "../ui/layout";
-import { IconBack } from "../ui/icons";
+import { IconBack, IconCompose, IconSearch } from "../ui/icons";
 import Notice, { type Status } from "../ui/Notice";
 import type { ArticleList, ListItem } from "../types";
 
@@ -14,7 +14,8 @@ function Net({ net }: { net: number }) {
   return <Text lines={1} size="s" tone="up" bold>{net}</Text>;
 }
 
-function Item({ item, onOpen }: { item: ListItem; onOpen?: () => void }) {
+/** 列表的一篇（搜尋結果也用） */
+export function Item({ item, onOpen }: { item: ListItem; onOpen?: () => void }) {
   const reply = item.kind === "R:";
   return (
     <article className="item" data-item role="button" tabIndex={0} onClick={onOpen} onKeyDown={(e) => e.key === "Enter" && onOpen?.()}>
@@ -53,6 +54,7 @@ export default function ArticleListScreen({
   onOlder,
   olderBusy = false,
   onPost,
+  onSearch,
 }: {
   list: ArticleList | null;
   status: Status;
@@ -62,6 +64,8 @@ export default function ArticleListScreen({
   onTerminal?: () => void;
   /** 發文；網頁版或關掉發文功能時不給 */
   onPost?: () => void;
+  /** 看板內搜尋；網頁版不給 */
+  onSearch?: () => void;
   /** 載入更早的文章；沒有更早的就不給 */
   onOlder?: () => void;
   olderBusy?: boolean;
@@ -82,11 +86,14 @@ export default function ArticleListScreen({
               {list?.board ?? ""}
             </Text>
           </Grow>
+          {onSearch && (
+            <button className="icon-btn" aria-label="在這個看板搜尋" title="搜尋" onClick={onSearch}>
+              <IconSearch />
+            </button>
+          )}
           {onPost && (
-            <button className="pill" onClick={onPost}>
-              <Text lines={1} size="s" bold>
-                發文
-              </Text>
+            <button className="icon-btn" aria-label="發文" title="發文" onClick={onPost}>
+              <IconCompose />
             </button>
           )}
         </Row>

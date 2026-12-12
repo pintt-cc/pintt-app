@@ -11,6 +11,15 @@
 
 version = 1
 
+# 水球：別人丟來的即時訊息，畫在最下面一列，格式是「★寄件人 訊息」（mbbsd/chat.c format_write_alert()）。
+# PTT 畫出水球後會等使用者按一個鍵，那個鍵會被吃掉；App 認出水球時先按一個沒有作用的鍵把它關掉。
+[water_ball]
+starts_with = "★"
+
+# 有新信：第一列中間換成「你有新信件」（mbbsd/menu.c redraw_title()），左右兩段不變
+[new_mail]
+contains = "你有新信件"
+
 [[page]]
 id = "article"
 where = "bottom"
@@ -177,6 +186,28 @@ source = "mbbsd/edit.c edit_quote_into()"
 [[prompt]]
 id = "post_done"
 contains = "順利貼出佈告"
+
+# 看板內搜尋的輸入列（mbbsd/read.c）：「搜尋標題: 」「搜尋作者: 」「搜尋推文數高於多少…」「搜尋文章代碼(AID): #」，
+# 已在搜尋模式時是「增加條件 …」
+[[prompt]]
+id = "search_input"
+contains = "搜尋標題"
+
+[[prompt]]
+id = "search_input"
+contains = "搜尋作者"
+
+[[prompt]]
+id = "search_input"
+contains = "高於多少"
+
+[[prompt]]
+id = "search_input"
+contains = "搜尋文章代碼"
+
+[[prompt]]
+id = "search_input"
+starts_with = "增加條件"
 
 # 寄信（mbbsd/mail.c m_send()、mail_ui_send()、mail_precheck_quota()、hold_mail_prompt()、mail_ui_send_result()）
 [[prompt]]

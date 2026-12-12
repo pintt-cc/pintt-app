@@ -202,7 +202,8 @@ pub fn parse_article(html: &str) -> Option<Article> {
         body.pop();
     }
     let header = (!author.is_empty() || !title.is_empty()).then(|| Header { author, nick, board, title, time });
-    Some(Article { header, body, replies })
+    let pid = crate::article::pid_of(&body);
+    Some(Article { header, body, replies, pid })
 }
 
 /// 這一頁是不是「您是否已滿 18 歲」的確認頁

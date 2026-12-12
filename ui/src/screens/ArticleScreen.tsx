@@ -6,6 +6,7 @@ import { IconBack } from "../ui/icons";
 import type { Article, Reply } from "../types";
 import Notice, { type Status } from "../ui/Notice";
 import Composer, { type PushKind } from "./Composer";
+import { errorText } from "../data/errors";
 
 const SLICE = 100;
 const TAG: Record<string, string> = { push: "推", boo: "噓", arrow: "→", reply: "言" };
@@ -77,7 +78,7 @@ function RatingBar({ onRate }: { onRate: (rating: "up" | "down" | "clear") => Pr
     try {
       setResult({ text: await onRate(r), error: false });
     } catch (e) {
-      setResult({ text: String(e), error: true });
+      setResult({ text: errorText(e), error: true });
     } finally {
       setBusy(false);
     }

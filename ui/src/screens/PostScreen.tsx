@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Flow, Grow, Row, Stack, Text } from "../ui/layout";
 import { IconBack } from "../ui/icons";
 import { columns } from "./Composer";
+import { errorText } from "../data/errors";
 
 type Stage = "edit" | "confirm" | "sending";
 export type Limits = { titleCols: number; lineCols: number; maxLines: number };
@@ -51,7 +52,7 @@ export default function PostScreen({
     try {
       await onSend(title.trim(), body, to.trim());
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
       setStage("edit");
     }
   };

@@ -2,6 +2,7 @@
 // 欄數照 PTT 算（中文字 2 欄）；超過、或 PTT 把推／噓改成 → 時，核心會取消並說明原因，這裡照實顯示。
 import { useState } from "react";
 import { End, Flow, Grow, Row, Stack, Text } from "../ui/layout";
+import { errorText } from "../data/errors";
 
 export type PushKind = "push" | "boo" | "arrow";
 const KINDS: { kind: PushKind; label: string }[] = [
@@ -48,7 +49,7 @@ export default function Composer({
       setText("");
       setStage("edit");
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
       setStage("edit");
     }
   };

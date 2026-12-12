@@ -56,7 +56,7 @@ pub fn spawn_updates(app: tauri::AppHandle) {
 }
 
 /// 下載、驗證；版本不低於目前的才採用並存起來。回傳目前的版本
-async fn check(state: &AppState) -> Result<u32, String> {
+async fn check(state: &AppState) -> Result<u32, crate::AppError> {
     let toml = state.web.fetch_text(&BRAND.rules_url).await.map_err(err)?;
     let sig = state.web.fetch_text(&format!("{}.sig", BRAND.rules_url)).await.map_err(err)?;
     let have = state.rules.lock().map_err(err)?.version;

@@ -1,0 +1,47 @@
+# cargo-deny：檢查依賴的授權、安全公告、來源（https://embarkstudios.github.io/cargo-deny/）。
+# CI 每次都跑；本機：cargo deny check（核心）、cargo deny --manifest-path app/src-tauri/Cargo.toml check（App 外殼）。
+# pintt-app 是 Apache-2.0，依賴只接受寬鬆授權；MPL-2.0 是檔案層級的 copyleft，只要不改它的檔案就相容。
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec 公告裡的安全漏洞一律擋下；不再維護（unmaintained）只對直接依賴擋
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+  # curve25519-dalek 4.1.3（ed25519-dalek 用來驗證畫面辨識規則的簽章）：只有用 nightly 編譯、
+  # 而且 CPU 支援 AVX-512 時才會走到有問題的程式碼。pintt-app 一律用 stable 編譯，不受影響。
+  # ed25519-dalek 換到 curve25519-dalek 5 之後就拿掉這一條
+  { id = "RUSTSEC-2026-0620", reason = "只影響 nightly + AVX-512 後端；pintt-app 用 stable 編譯" },
+]
+
+[licenses]
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "0BSD",
+  "Zlib",
+  "BSL-1.0",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "MPL-2.0",
+  "CDLA-Permissive-2.0",
+  "OpenSSL",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

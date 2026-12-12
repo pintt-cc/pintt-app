@@ -29,6 +29,11 @@ jobs:
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
       - run: python3 scripts/brand-check.py
       - run: cargo test --workspace
+      - name: 依賴的授權與安全公告（deny.toml）
+        run: |
+          cargo install --locked cargo-deny
+          cargo deny --config deny.toml check
+          cargo deny --manifest-path app/src-tauri/Cargo.toml --config deny.toml check
 
   ui:
     runs-on: ubuntu-24.04

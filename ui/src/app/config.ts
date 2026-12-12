@@ -17,8 +17,10 @@ export type View =
   | { name: "login" }
   | { name: "boards" }
   | { name: "list"; board: string }
-  | { name: "article"; board: string; number: number | null; title: string; pid: string | null }
-  | { name: "compose"; board: string; reply?: { number: number | null; title: string } }
+  /** from：從搜尋結果（number 是結果裡的第幾篇）或用文章代碼（aid）打開；這種文章推文、回文都用文章代碼指定 */
+  | { name: "article"; board: string; number: number | null; title: string; pid: string | null; from?: "search" | "aid"; aid?: string }
+  | { name: "search"; board: string }
+  | { name: "compose"; board: string; reply?: { number: number | null; title: string; pid?: string | null } }
   | { name: "mail" }
   | { name: "mailRead"; number: number; title: string }
   /** 寫信；回信時帶入收件人與主題 */

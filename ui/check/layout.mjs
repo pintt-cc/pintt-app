@@ -14,11 +14,12 @@ const SCREENS = {
   list: ["data=ptt2", "data=extreme", "site=web"],
   article: ["data=ptt2", "data=extreme", "site=web", "data=extreme&compose=confirm", "data=ptt2&compose=error", "data=extreme&extend=1"],
   login: ["", "otp=1"],
-  boards: ["", "site=web"],
+  boards: ["", "site=web", "ball=1"],
   terminal: [""],
   mail: ["", "mail=empty"],
   compose: ["", "post=confirm", "post=error", "reply=1"],
   mailCompose: ["", "post=confirm", "post=error"],
+  search: ["", "search=results", "search=empty"],
 };
 
 // 元件的 CSS 不能寫顏色值：顏色都要用 theme.css 的變數，主題才換得乾淨
@@ -80,6 +81,14 @@ function inspect() {
       if (b.width > 0 && (b.left < r.left - 1 || b.right > r.right + 1)) problems.push(`超出所在列的邊界：${describe(c)}`);
     }
   }
+  // 點擊目標至少 24×24 CSS px（WCAG 2.2 的 2.5.8）。文章內文裡的連結屬於「行內文字」例外，不檢查
+  for (const t of document.querySelectorAll("button, [role=button], input, select, textarea, a.btn, a.pill")) {
+    // 包在 <label> 裡的勾選框、輸入框：點整個標籤都有效，量標籤
+    const b = (t.closest("label") ?? t).getBoundingClientRect();
+    if (b.width > 0 && b.height > 0 && (b.width < 24 || b.height < 24)) {
+      problems.push(`點擊目標太小（${Math.round(b.width)}×${Math.round(b.height)}，至少 24×24）：${describe(t)}`);
+    }
+  }
   if (document.documentElement.scrollWidth > window.innerWidth + 1) {
     problems.push(`整頁出現橫向捲軸（內容寬 ${document.documentElement.scrollWidth}px）`);
   }
@@ -97,7 +106,7 @@ const browser = await chromium.launch();
   await page.waitForSelector("[data-item]");
   const found = await page.evaluate(inspect);
   await page.close();
-  const expected = ["Row 沒有剛好一個 Grow", "超出所在列的邊界", "文字超過 1 行", "整頁出現橫向捲軸", "內容被裁切"];
+  const expected = ["Row 沒有剛好一個 Grow", "超出所在列的邊界", "文字超過 1 行", "整頁出現橫向捲軸", "內容被裁切", "點擊目標太小"];
   const missing = expected.filter((e) => !found.some((f) => f.startsWith(e)));
   if (missing.length) {
     console.log(`✗ 檢查程式失效：自我測試頁應該抓到但沒抓到「${missing.join("」「")}」`);
