@@ -3,7 +3,7 @@
 //! 規則只能對應到這裡列出的畫面與提示（`Page`、`Prompt`）；規則檔裡程式不認得的 id 會被略過，
 //! 所以新版規則檔給舊版 App 也不會出錯。都不符合就是 `Page::Unknown`，App 改顯示終端機畫面。
 
-use crate::term::{Term, ROWS};
+use crate::term::Term;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -50,6 +50,12 @@ pub enum Prompt {
     SaveFile,
     Signature,
     PostDone,
+    /// 我的最愛加入看板、刪除確認（最愛或文章）、修文選單（文章／留言）、扣稿費／清潔費
+    AddFavorite,
+    EditChoice,
+    EditTitleFee,
+    DeleteFee,
+    ConfirmDelete,
     /// 回文：回應到哪裡、要不要用原標題、要不要引用原文
     ReplyTo,
     KeepTitle,
@@ -178,17 +184,25 @@ impl Rules {
             .iter()
             .enumerate()
             .rev()
+            .filter(|(_, line)| page != Page::ArticleList || crate::list::parse_row(line).is_none())
             .find_map(|(i, line)| self.prompt.iter().find(|r| r.m.hit(line)).map(|r| (r.id, i)));
         Recognized { page, prompt }
     }
 
     /// 畫面上有沒有某個提示（不只最下面那個）；回傳那一列
     pub fn find_prompt(&self, lines: &[String], id: Prompt) -> Option<usize> {
-        lines.iter().rposition(|line| self.prompt.iter().find(|r| r.m.hit(line)).is_some_and(|r| r.id == id))
+        let top = lines.first().map(String::as_str).unwrap_or("");
+        let is_list = self.page.iter().any(|r| r.id == Page::ArticleList && r.at == Where::Top && r.m.hit(top));
+        lines
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, line)| !is_list || crate::list::parse_row(line).is_none())
+            .find_map(|(i, line)| self.prompt.iter().find(|r| r.m.hit(line)).filter(|r| r.id == id).map(|_| i))
     }
 
     pub fn recognize(&self, term: &Term) -> Recognized {
-        let lines: Vec<String> = (0..ROWS).map(|r| term.row_text(r)).collect();
+        let lines: Vec<String> = (0..term.rows()).map(|r| term.row_text(r)).collect();
         self.recognize_lines(&lines)
     }
 }
@@ -196,6 +210,7 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term::ROWS;
 
     fn screen(top: &str, mid: &[(usize, &str)], bottom: &str) -> Vec<String> {
         let mut v = vec![String::new(); ROWS];
@@ -243,5 +258,20 @@ mod tests {
         )
         .unwrap();
         assert!(r.page.is_empty() && r.prompt.is_empty());
+    }
+
+    #[test]
+    fn article_title_mentioning_search_is_not_a_prompt() {
+        let r = Rules::builtin();
+        let s = screen(
+            "【板主:abc】  臭蟲  看板《PttBug》",
+            &[
+                (8, "   3272 S 211/08 Melancholy23 □ [問題] 增加條件的搜尋標題功能故障了"),
+                (9, "   3273 + 512/14 user01       □ [新聞] 兩階段左轉與請稍候政策討論"),
+                (10, "   3274 + 112/14 user02       □ [問卦] 密碼不對跟按任意鍵繼續怎麼辦"),
+            ],
+            " 文章列表  (^P)發表 (y)回應 (X)留言 (%)評分 (d)刪除 (→)閱讀  (←)離開 (h)說明",
+        );
+        assert_eq!(r.recognize_lines(&s), Recognized { page: Page::ArticleList, prompt: None });
     }
 }

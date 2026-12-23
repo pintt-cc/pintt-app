@@ -1,0 +1,67 @@
+[package]
+name = "pintt-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "PTT 客戶端的 GPUI 介面：直接呼叫 ptt-core，不經過網頁引擎"
+license = "Apache-2.0"
+publish = false
+
+# 畫面與流程都在函式庫裡：桌面版是下面的執行檔，Android 是 cdylib（gpui-mobile 從 android_main 進來）
+[lib]
+name = "pintt_ui"
+crate-type = ["rlib", "cdylib", "staticlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pintt"
+path = "src/main.rs"
+
+# 獨立編譯（需要各平台的圖形與字型函式庫），不影響核心測試
+[workspace]
+
+[dependencies]
+ptt-core = { path = "../../crates/ptt-core" }
+ptt-service = { path = "../../crates/ptt-service" }
+# GPUI 與元件：和 gpui-mobile（Android／iOS）用同一個版本，桌面與手機共用一份畫面程式碼。
+# gpui-pre 是 Zed 內建 GPUI 的快照（Apache-2.0）；gpui-mobile 跟上新版時一起升級
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-kit = "=0.9.1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+log = "0.4"
+# 圖片下載：GPUI 的 HTTP 介面（與 gpui-pre 同版）＋ptt-core 的 reqwest，跑在自己的 tokio 執行緒
+http_client = { package = "gpui-pre-http-client", version = "=0.3.12" }
+futures = "0.3"
+bytes = "1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android 平台層（Apache-2.0，三授權擇一）；固定一個 commit
+gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "391d8b5bf9803020cf6eba09c5d0758d21fd17f5" }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.15"
+# 呼叫 Activity 上的 Java 方法（開網址、Keystore 加解密）；與 accesskit_android 用同一版
+jni = "0.21"
+# 包裝 PlatformWindow 實作多指縮放（與 gpui-pre 同版，不新增額外 crate）
+raw-window-handle = "0.6"
+
+# 桌面版：儲存的密碼放系統的憑證管理（Windows 認證管理員、macOS 鑰匙圈）
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
+
+# iOS：官方 GPUI iOS 平台層（UIKit + CoreText + Metal）
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui-ios = { package = "gpui-pre-ios", version = "=0.3.12", features = ["runtime_shaders"] }
+
+# accesskit_android 的修正版：無障礙服務剛好離開時送事件會閃退（見 vendor/accesskit_android/PINTT-PATCH.md）
+[patch.crates-io]
+accesskit_android = { path = "vendor/accesskit_android" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+# 速度優先：滑動列表時每一格都要排版、畫字，"s"（檔案優先）明顯慢；APK 會大一些
+opt-level = 3
+panic = "abort"
+strip = true

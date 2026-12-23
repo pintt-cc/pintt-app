@@ -1,0 +1,33 @@
+[package]
+name = "pintt-web"
+version = "0.1.0"
+edition = "2024"
+description = "PinTT WebAssembly (GPUI WebGPU / WebGL2) 瀏覽器版本"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "pintt_web"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[workspace]
+
+[dependencies]
+ptt-core = { path = "../../crates/ptt-core", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-web = { package = "gpui-pre-web", version = "=0.3.12", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.12" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Location"] }
+log = "0.4"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

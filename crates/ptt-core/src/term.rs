@@ -12,6 +12,8 @@ use serde::Serialize;
 
 pub const COLS: usize = 80;
 pub const ROWS: usize = 24;
+/// 連線時向 PTT 要求較高的終端機高度（pttbbs 上限 100 列）：每頁多出約 3.4 倍內容，大幅減少翻頁次數
+pub const TALL_ROWS: usize = 80;
 
 /// 顏色 0～7（黑紅綠黃藍紫青白）；預設前景 7、背景 0
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +75,7 @@ enum State {
 }
 
 pub struct Term {
+    rows: usize,
     cells: Vec<Cell>,
     row: usize,
     col: usize,
@@ -98,20 +101,30 @@ impl Default for Term {
 
 impl Term {
     pub fn new() -> Self {
+        Self::with_rows(ROWS)
+    }
+
+    pub fn with_rows(rows: usize) -> Self {
+        let rows = rows.max(ROWS);
         Term {
-            cells: vec![Cell::BLANK; COLS * ROWS],
+            rows,
+            cells: vec![Cell::BLANK; COLS * rows],
             row: 0,
             col: 0,
             saved: (0, 0),
             attr: Attr::default(),
             top: 0,
-            bottom: ROWS - 1,
+            bottom: rows - 1,
             state: State::Ground,
             enc: Encoding::Big5,
             pending: Vec::new(),
             unknown: Vec::new(),
             replies: Vec::new(),
         }
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
     }
 
     /// 取出並清空要回給伺服器的資料；呼叫端在每次 `feed` 之後送出
@@ -149,7 +162,7 @@ impl Term {
 
     /// 整個畫面的每一格（含顏色），給介面畫終端機畫面
     pub fn snapshot(&self) -> Vec<Vec<CellView>> {
-        (0..ROWS)
+        (0..self.rows)
             .map(|r| {
                 self.cells[r * COLS..(r + 1) * COLS]
                     .iter()
@@ -162,7 +175,7 @@ impl Term {
 
     /// 整個畫面的文字，每列去掉行尾空白
     pub fn text(&self) -> Vec<String> {
-        (0..ROWS).map(|r| self.row_text(r).trim_end().to_string()).collect()
+        (0..self.rows).map(|r| self.row_text(r).trim_end().to_string()).collect()
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -246,19 +259,19 @@ impl Term {
         }
         match fin {
             b'H' | b'f' => {
-                self.row = (p(0, 1) - 1).min(ROWS - 1);
+                self.row = (p(0, 1) - 1).min(self.rows - 1);
                 self.col = (p(1, 1) - 1).min(COLS - 1);
             }
             b'A' => self.row = self.row.saturating_sub(p(0, 1)),
-            b'B' => self.row = (self.row + p(0, 1)).min(ROWS - 1),
+            b'B' => self.row = (self.row + p(0, 1)).min(self.rows - 1),
             b'C' => self.col = (self.col + p(0, 1)).min(COLS - 1),
             b'D' => self.col = self.col.saturating_sub(p(0, 1)),
             b'G' => self.col = (p(0, 1) - 1).min(COLS - 1),
-            b'd' => self.row = (p(0, 1) - 1).min(ROWS - 1),
+            b'd' => self.row = (p(0, 1) - 1).min(self.rows - 1),
             b'J' => match params.first().copied().unwrap_or(0) {
-                0 => self.clear(self.row * COLS + self.col, COLS * ROWS),
+                0 => self.clear(self.row * COLS + self.col, COLS * self.rows),
                 1 => self.clear(0, self.row * COLS + self.col + 1),
-                _ => self.clear(0, COLS * ROWS),
+                _ => self.clear(0, COLS * self.rows),
             },
             b'K' => {
                 let start = self.row * COLS;
@@ -273,13 +286,13 @@ impl Term {
             b'u' => (self.row, self.col) = self.saved,
             b'r' => {
                 let t = p(0, 1) - 1;
-                let bt = p(1, ROWS) - 1;
-                if t < bt && bt < ROWS {
+                let bt = p(1, self.rows) - 1;
+                if t < bt && bt < self.rows {
                     self.top = t;
                     self.bottom = bt;
                 } else {
                     self.top = 0;
-                    self.bottom = ROWS - 1;
+                    self.bottom = self.rows - 1;
                 }
                 self.row = 0;
                 self.col = 0;
@@ -434,7 +447,7 @@ impl Term {
 
     fn clear(&mut self, from: usize, to: usize) {
         let blank = Cell { attr: Attr { bg: self.attr.bg, ..Attr::default() }, ..Cell::BLANK };
-        for c in &mut self.cells[from..to.min(COLS * ROWS)] {
+        for c in &mut self.cells[from..to.min(COLS * self.rows)] {
             *c = blank;
         }
     }
@@ -442,7 +455,7 @@ impl Term {
     fn linefeed(&mut self) {
         if self.row == self.bottom {
             self.scroll_up(self.top, self.bottom);
-        } else if self.row < ROWS - 1 {
+        } else if self.row < self.rows - 1 {
             self.row += 1;
         }
         if self.col >= COLS {

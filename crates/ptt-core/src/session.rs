@@ -15,15 +15,19 @@ use crate::boards::{self, BoardRow};
 use crate::mail::{self, MailItem};
 use crate::list::{self, ArticleList};
 use crate::screen::{Page, Prompt, Recognized, Rules};
-use crate::term::{Encoding, Term, COLS, ROWS};
+use crate::term::{Encoding, Term, COLS, TALL_ROWS};
 use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// 兩次送鍵的最小間隔
 pub const MIN_GAP: Duration = Duration::from_millis(250);
+/// 純閱讀翻頁（文章內按空白鍵、離開文章）的送鍵間隔：只讀不寫，縮短無謂空等
+const READ_PAGE_GAP: Duration = Duration::from_millis(60);
 /// 收到資料後安靜多久算畫完
 const QUIET: Duration = Duration::from_millis(400);
+/// 畫面看起來已經畫完（見 `looks_complete`）時只再等這麼久，收尾端的零星位元組
+const FAST_QUIET: Duration = Duration::from_millis(15);
 /// 等一個畫面最久多久
 const WAIT: Duration = Duration::from_secs(15);
 /// 一篇文章最多讀幾頁（防呆）
@@ -124,11 +128,24 @@ enum PostStep {
     Quota(String),
     Backup,
     Sent,
+    /// 修文：選擇編輯文章或留言、修標題要扣稿費（內容是那一列）
+    EditChoice,
+    EditTitleFee(String),
 }
 
 /// 停在列表或信箱選單、沒有提示：流程結束（成功或放棄）後回到的地方
 fn at_rest(r: &Recognized) -> bool {
     matches!(r.page, Page::ArticleList | Page::MailList | Page::MailBox) && r.prompt.is_none()
+}
+
+/// 編輯器裡「內文結束、下面是簽名／發信站／推文」的起始列：刪舊內文時停在這裡，不動後面的簽名與推文
+fn is_edit_footer(line: &str) -> bool {
+    let t = line.trim();
+    t == "--"
+        || t.starts_with("※ 發信站:")
+        || t.starts_with("※ 編輯:")
+        || t.starts_with("※ 轉錄者:")
+        || matches!(article::parse_line(line), article::Line::Comment(_))
 }
 
 /// 信箱選單的「(S)end 站內寄信」那一列（mbbsd/menu.c 的 mailmenu）
@@ -292,6 +309,12 @@ pub enum Error {
     PostTemplate,
     #[error("PTT 沒有寄出這封信：{0}")]
     MailRefused(String),
+    #[error("無法變更我的最愛：{0}")]
+    FavoriteRefused(String),
+    #[error("無法修改文章：{0}")]
+    EditRefused(String),
+    #[error("無法刪除文章：{0}")]
+    DeleteRefused(String),
     #[error("目前在搜尋結果裡，編號指的是搜尋結果的第幾篇，App 不會用編號操作，以免指到別篇")]
     SearchMode,
     #[error("找不到這篇文章：{0}")]
@@ -331,6 +354,9 @@ impl Error {
             Error::PostRefused(_) => "post_refused",
             Error::PostTemplate => "post_template",
             Error::MailRefused(_) => "mail_refused",
+            Error::FavoriteRefused(_) => "favorite_refused",
+            Error::EditRefused(_) => "edit_refused",
+            Error::DeleteRefused(_) => "delete_refused",
             Error::SearchMode => "search_mode",
             Error::NoSuchArticle(_) => "no_such_article",
             Error::SearchFailed(_) => "search_failed",
@@ -346,10 +372,12 @@ impl Error {
     }
 }
 
-/// 底層連線：真正的 SSH，或測試用的劇本
+/// 底層連線：真正的 SSH、WebSocket 443 備援，或測試用的劇本
 pub enum Conn {
     #[cfg(feature = "ssh")]
     Ssh(crate::ssh::Session),
+    #[cfg(feature = "ssh")]
+    Ws(crate::ws::Session),
     Script(Script),
 }
 
@@ -358,6 +386,8 @@ impl Conn {
         match self {
             #[cfg(feature = "ssh")]
             Conn::Ssh(s) => s.send(bytes).await.map_err(ssh_err),
+            #[cfg(feature = "ssh")]
+            Conn::Ws(s) => s.send(bytes).await.map_err(ws_err),
             Conn::Script(s) => s.send(bytes),
         }
     }
@@ -366,6 +396,8 @@ impl Conn {
         match self {
             #[cfg(feature = "ssh")]
             Conn::Ssh(s) => s.recv(wait).await.map_err(ssh_err),
+            #[cfg(feature = "ssh")]
+            Conn::Ws(s) => s.recv(wait).await.map_err(ws_err),
             Conn::Script(s) => Ok(s.recv()),
         }
     }
@@ -377,6 +409,15 @@ fn ssh_err(e: crate::ssh::Error) -> Error {
         crate::ssh::Error::HostKey(fp) => Error::HostKey(fp),
         crate::ssh::Error::Closed => Error::Closed,
         e @ crate::ssh::Error::Unreachable(..) => Error::Unreachable(e.to_string()),
+        other => Error::Connect(other.to_string()),
+    }
+}
+
+#[cfg(feature = "ssh")]
+fn ws_err(e: crate::ws::Error) -> Error {
+    match e {
+        crate::ws::Error::Closed => Error::Closed,
+        e @ crate::ws::Error::Unreachable(..) => Error::Unreachable(e.to_string()),
         other => Error::Connect(other.to_string()),
     }
 }
@@ -469,9 +510,13 @@ fn parse_water_ball(line: &str) -> WaterBall {
 
 impl Client {
     pub fn new(conn: Conn, rules: Rules) -> Client {
+        Self::with_rows(conn, rules, crate::term::ROWS)
+    }
+
+    pub fn with_rows(conn: Conn, rules: Rules, rows: usize) -> Client {
         Client {
             conn,
-            term: Term::new(),
+            term: Term::with_rows(rows),
             rules,
             logged_in: false,
             awaiting_otp: false,
@@ -486,12 +531,23 @@ impl Client {
         }
     }
 
-    /// 連 SSH。`pins` 是已知的主機金鑰指紋；空的代表第一次連線（呼叫端要把回傳的指紋存起來，之後比對）
+    /// 連 SSH；若 22 埠被網路封鎖（Unreachable）且該站台支援官方 WebSocket 443，自動切換至 `wss://ws.ptt.cc/bbs` 備援。
+    /// `pins` 是已知的主機金鑰指紋；空的代表第一次連線（呼叫端要把回傳的指紋存起來，之後比對）
     #[cfg(feature = "ssh")]
     pub async fn connect(host: &str, pins: &[String], rules: Rules) -> Result<(Client, String)> {
-        let s = crate::ssh::Session::connect(host, crate::ssh::PORT, pins, COLS as u32, ROWS as u32).await.map_err(ssh_err)?;
-        let fp = s.fingerprint.clone();
-        Ok((Client::new(Conn::Ssh(s), rules), fp))
+        match crate::ssh::Session::connect(host, crate::ssh::PORT, pins, COLS as u32, TALL_ROWS as u32).await {
+            Ok(s) => {
+                let fp = s.fingerprint.clone();
+                Ok((Client::with_rows(Conn::Ssh(s), rules, TALL_ROWS), fp))
+            }
+            Err(ssh_e @ crate::ssh::Error::Unreachable(..)) if crate::ws::endpoint(host).is_some() => {
+                match crate::ws::Session::connect(host, COLS as u16, TALL_ROWS as u16).await {
+                    Ok(ws) => Ok((Client::with_rows(Conn::Ws(ws), rules, TALL_ROWS), String::new())),
+                    Err(_) => Err(ssh_err(ssh_e)),
+                }
+            }
+            Err(e) => Err(ssh_err(e)),
+        }
     }
 
     /// 測試用：不等間隔
@@ -539,7 +595,7 @@ impl Client {
 
     /// 收下已經送來、還沒處理的資料（例如水球），不送任何鍵
     pub async fn pump(&mut self) -> Result<()> {
-        match self.settle(self.generation, Instant::now() + Duration::from_millis(150)).await {
+        match self.settle(self.generation, Instant::now() + Duration::from_millis(15)).await {
             Ok(()) | Err(Error::Timeout(_)) => Ok(()),
             Err(e) => Err(e),
         }
@@ -567,11 +623,12 @@ impl Client {
 
     /// 畫面文字。最下面一列被水球蓋住、而且其他列都沒變時，用被蓋掉之前的那一列（PTT 要等下次重畫才會蓋回去）
     fn lines(&self) -> Vec<String> {
-        let mut lines: Vec<String> = (0..ROWS).map(|r| self.term.row_text(r)).collect();
-        if self.rules.is_water_ball(&lines[ROWS - 1]) {
+        let rows = self.term.rows();
+        let mut lines: Vec<String> = (0..rows).map(|r| self.term.row_text(r)).collect();
+        if self.rules.is_water_ball(&lines[rows - 1]) {
             if let Some((hash, bottom)) = &self.bottom_before_ball {
-                if *hash == rows_hash(&lines[..ROWS - 1]) {
-                    lines[ROWS - 1] = bottom.clone();
+                if *hash == rows_hash(&lines[..rows - 1]) {
+                    lines[rows - 1] = bottom.clone();
                 }
             }
         }
@@ -581,7 +638,7 @@ impl Client {
     /// 最下面一列是水球、而且還沒處理：記下來，不在編輯器時按一個沒有作用的鍵把它關掉（PTT 正在等這個鍵）。
     /// 編輯中 PTT 不會等（mbbsd/chat.c can_pop_wmsg_ui()），而且 Ctrl-] 在編輯器是「到檔首」，不按。回傳有沒有按鍵
     async fn handle_water_ball(&mut self) -> Result<bool> {
-        let bottom = self.term.row_text(ROWS - 1);
+        let bottom = self.term.row_text(self.term.rows() - 1);
         if !self.rules.is_water_ball(&bottom) {
             self.ball_handled = None;
             return Ok(false);
@@ -622,9 +679,10 @@ impl Client {
         self.term.feed(bytes);
         self.generation += 1;
         // 記下最下面一列「還不是水球」時的樣子
-        let bottom = self.term.row_text(ROWS - 1);
+        let rows = self.term.rows();
+        let bottom = self.term.row_text(rows - 1);
         if !self.rules.is_water_ball(&bottom) {
-            let rest: Vec<String> = (0..ROWS - 1).map(|r| self.term.row_text(r)).collect();
+            let rest: Vec<String> = (0..rows - 1).map(|r| self.term.row_text(r)).collect();
             self.bottom_before_ball = Some((rows_hash(&rest), bottom));
         }
     }
@@ -636,7 +694,10 @@ impl Client {
             if now >= deadline {
                 return if self.generation > since { Ok(()) } else { Err(Error::Timeout("等畫面")) };
             }
-            match self.conn.recv(QUIET.min(deadline - now)).await? {
+            // PTT 由上往下畫，最下面一列（狀態列、說明列、提示）最後畫：那一列完整了，畫面通常就畫完了，
+            // 不必再等整整 QUIET（每按一個鍵、文章每翻一頁都省下約 0.3 秒）
+            let quiet = if self.generation > since && self.looks_complete() { FAST_QUIET } else { QUIET };
+            match self.conn.recv(quiet.min(deadline - now)).await? {
                 Some(chunk) => {
                     self.feed(&chunk);
                     let replies = self.term.take_replies();
@@ -653,6 +714,22 @@ impl Client {
                 }
                 None => {}
             }
+        }
+    }
+
+    /// 畫面是否看起來已經畫完：認得出是哪種畫面（或提示），而且最下面一列已經出現；
+    /// 文章畫面還要狀態列完整（「瀏覽 第 x/y 頁 … 目前顯示: 第 a~b 行」畫到「行」）
+    fn looks_complete(&self) -> bool {
+        let bottom = self.term.row_text(self.term.rows() - 1);
+        let bottom = bottom.trim();
+        if bottom.is_empty() {
+            return false;
+        }
+        let r = self.recognize();
+        match r.page {
+            Page::Article => bottom.starts_with("瀏覽") && bottom.contains('行'),
+            Page::Unknown => r.prompt.is_some(),
+            _ => true,
         }
     }
 
@@ -800,14 +877,67 @@ impl Client {
         if !matches!(self.recognize().page, Page::MainMenu | Page::ArticleList) || self.recognize().prompt.is_some() {
             return Err(Error::NotHere);
         }
-        self.press(b"s").await.map_err(|e| e.at("選擇看板"))?;
+        // 「s」、看板名稱、Enter 一次送出：PTT 依序讀輸入，省一來一回（約 0.3–0.5 秒）。
+        // 注意：PTT 可能先回顯「請輸入看板名稱: xxx」而頂列還是主功能表或舊看板，不能在輸入回顯還沒結束時提前判斷
         let mut r = self
-            .press_until(format!("{board}\r").as_bytes(), |r| r.page == Page::ArticleList || r.prompt.is_some() || r.page == Page::MainMenu)
+            .press_for(format!("s{board}\r").as_bytes(), |c| {
+                let lines = c.lines();
+                let r = c.recognize();
+                if lines.iter().any(|ln| ln.contains("請輸入看板名稱")) || r.prompt.map(|p| p.0) == Some(Prompt::PleaseWait) {
+                    return None;
+                }
+                if r.page == Page::ArticleList {
+                    if let Some(l) = list::parse(&lines)
+                        && l.board.eq_ignore_ascii_case(board)
+                    {
+                        return Some(r);
+                    }
+                    // 還停在舊看板（可能是回顯剛到、PTT 還沒切板）或真的無此板：由外層補等一次再決定
+                    return Some(r);
+                }
+                if r.prompt.is_some() || r.page == Page::MainMenu || r.page == Page::Unknown {
+                    return Some(r);
+                }
+                None
+            })
             .await
             .map_err(|e| e.at("進入看板"))?;
-        // 進板畫面：按一次任意鍵
-        if r.page != Page::ArticleList && r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey) {
-            r = self.press_until(b" ", |r| r.page == Page::ArticleList).await?;
+        // 若剛回來的畫面還是主功能表或舊看板，再靜待一小段（避免低延遲 FAST_QUIET 在切板前就結束）
+        let is_target = |c: &Client| {
+            let lines = c.lines();
+            c.recognize().page == Page::ArticleList
+                && list::parse(&lines).is_some_and(|l| l.board.eq_ignore_ascii_case(board))
+        };
+        if !is_target(self) && matches!(r.page, Page::MainMenu | Page::ArticleList) && r.prompt.is_none() {
+            let deadline = Instant::now() + QUIET + Duration::from_millis(200);
+            let _ = self.settle(self.generation, deadline).await;
+            r = self.recognize();
+        }
+        // 進板畫面／投票通知／公告等過渡頁（可能不只一頁，或不含精確「按任意鍵繼續」字樣）：按空白鍵略過，最多 6 頁
+        for _ in 0..6 {
+            if is_target(self) {
+                break;
+            }
+            if r.prompt.map(|p| p.0) == Some(Prompt::PleaseWait) {
+                let deadline = Instant::now() + WAIT;
+                self.settle(self.generation, deadline).await.map_err(|e| e.at("進入看板"))?;
+                r = self.recognize();
+                continue;
+            }
+            if r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey) || (r.page == Page::Unknown && r.prompt.is_none()) {
+                r = self
+                    .press_for(b" ", |c| {
+                        let r = c.recognize();
+                        if r.prompt.map(|p| p.0) == Some(Prompt::PleaseWait) {
+                            return None;
+                        }
+                        Some(r)
+                    })
+                    .await
+                    .map_err(|e| e.at("略過進板畫面"))?;
+                continue;
+            }
+            break;
         }
         if r.page != Page::ArticleList {
             return Err(Error::NoSuchBoard(board.into()));
@@ -817,6 +947,44 @@ impl Client {
             return Err(Error::NoSuchBoard(board.into()));
         }
         Ok(l)
+    }
+
+    /// 安全復原到主選單（給上層在畫面卡在進板畫面、水球、殘留提示或未知畫面時自動復原用；
+    /// 絕不觸碰編輯器畫面，也不送出任何會寫入或刪除的按鍵）
+    pub async fn recover_to_main_menu(&mut self) -> Result<()> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        for step in 0..10 {
+            let r = self.recognize();
+            if r.page == Page::Editor {
+                return Err(Error::NotHere);
+            }
+            if r.page == Page::MainMenu && r.prompt.is_none() {
+                return Ok(());
+            }
+            if r.prompt.map(|p| p.0) == Some(Prompt::PleaseWait) {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let _ = self.settle(self.generation, deadline).await;
+                continue;
+            }
+            let key: &[u8] = match (r.page, r.prompt.map(|p| p.0)) {
+                (_, Some(Prompt::PressAnyKey | Prompt::NoMail | Prompt::Overloaded)) => b" ",
+                (_, Some(Prompt::SearchInput | Prompt::AddFavorite)) => b"\r",
+                (_, Some(_)) => b"\x1b[D",
+                (Page::Article, None) => b"q",
+                (Page::ArticleList | Page::BoardList | Page::BoardClass | Page::MailBox | Page::MailList, None) => b"\x1b[D",
+                (Page::Unknown, None) => if step % 2 == 0 { b" " } else { b"\x1b[D" },
+                (Page::MainMenu, None) => return Ok(()),
+                (Page::Editor, None) => return Err(Error::NotHere),
+            };
+            let _ = self.press_quiet(key, Duration::from_millis(600)).await;
+        }
+        if self.recognize().page == Page::MainMenu && self.recognize().prompt.is_none() {
+            Ok(())
+        } else {
+            Err(Error::Unexpected)
+        }
     }
 
     /// 回到主選單：在看得懂的畫面（文章、列表、看板列表、信箱）一路按 ← 往上一層；其他畫面就停
@@ -854,13 +1022,15 @@ impl Client {
                 return Err(Error::Unexpected);
             }
             let before = all.len();
+            let page_count = page.rows.len();
             for row in page.rows {
                 if !all.iter().any(|r| r.number == row.number) {
                     all.push(row);
                 }
             }
-            // 這頁沒滿（20 列）或沒有新的：讀完了
-            if all.len() == before || all.len() % 20 != 0 {
+            // 這頁沒滿（高度扣掉 3 列標頭與 1 列底列）或沒有新的：讀完了
+            let per_page = self.term.rows().saturating_sub(4);
+            if all.len() == before || page_count < per_page {
                 break;
             }
             self.press_quiet(b"\x1b[6~", Duration::from_secs(3)).await?;
@@ -869,6 +1039,90 @@ impl Client {
             r.cursor = false;
         }
         Ok(all)
+    }
+
+    /// 把看板加入我的最愛（mbbsd/fav.c：在我的最愛按 a → 輸入板名 → Enter）。
+    /// 已在我的最愛裡就不重複按鍵；回傳更新後的我的最愛列表
+    pub async fn add_favorite(&mut self, board: &str) -> Result<Vec<BoardRow>> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        if !board.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) || board.is_empty() {
+            return Err(Error::NoSuchBoard(board.into()));
+        }
+        let favs = self.favorites().await?;
+        if favs.iter().any(|r| r.is_board() && r.name.eq_ignore_ascii_case(board)) {
+            return Ok(favs);
+        }
+        // 2026-12-14 PTT2 實測：按 a 後出現「【 增加我的最愛 】／請輸入欲加入的看板名稱(按空白鍵自動搜尋)：」
+        self.press_quiet(b"a", Duration::from_secs(3)).await?;
+        if self.rules.find_prompt(&self.lines(), Prompt::AddFavorite).is_none() {
+            return Err(Error::Unexpected);
+        }
+        self.press_quiet(board.as_bytes(), Duration::from_secs(3)).await?;
+        let prompt_line = self.rules.find_prompt(&self.lines(), Prompt::AddFavorite).map(|i| self.lines()[i].clone()).unwrap_or_default();
+        if !prompt_line.to_ascii_lowercase().contains(&board.to_ascii_lowercase()) {
+            let erase = vec![0x08u8; 20];
+            let _ = self.press_quiet(&erase, Duration::from_secs(2)).await;
+            let _ = self.press_until(b"\r", |r| r.page == Page::BoardList && r.prompt.is_none()).await;
+            return Err(Error::TextMismatch);
+        }
+        let r = self
+            .press_until(b"\r", |r| (r.page == Page::BoardList && r.prompt.is_none()) || r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey))
+            .await
+            .map_err(|e| e.at("加入我的最愛"))?;
+        if r.prompt.is_some() {
+            let msg = self.message_text();
+            self.press_until(b" ", |r| r.page == Page::BoardList && r.prompt.is_none()).await?;
+            return Err(Error::FavoriteRefused(msg));
+        }
+        let updated = self.favorites().await?;
+        if !updated.iter().any(|r| r.is_board() && r.name.eq_ignore_ascii_case(board)) {
+            return Err(Error::NoSuchBoard(board.into()));
+        }
+        Ok(updated)
+    }
+
+    /// 把看板移出我的最愛（mbbsd/fav.c：在我的最愛跳到該板編號 → 核對游標 → d →「你確定刪除嗎? [N/y]」→ y）。
+    /// 不在我的最愛裡就不按鍵；回傳更新後的我的最愛列表
+    pub async fn remove_favorite(&mut self, board: &str) -> Result<Vec<BoardRow>> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        if !board.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c)) || board.is_empty() {
+            return Err(Error::NoSuchBoard(board.into()));
+        }
+        let favs = self.favorites().await?;
+        let Some(row) = favs.iter().find(|r| r.is_board() && r.name.eq_ignore_ascii_case(board)) else {
+            return Ok(favs);
+        };
+        let number = row.number;
+        // 跳到該看板編號並核對游標就在這個看板上，不符絕不按 d
+        let on_row = |lines: &[String]| {
+            boards::parse(lines)
+                .and_then(|p| p.rows.into_iter().find(|r| r.cursor))
+                .is_some_and(|r| r.is_board() && r.name.eq_ignore_ascii_case(board))
+        };
+        if !on_row(&self.lines()) {
+            self.press_quiet(format!("{number}\r").as_bytes(), Duration::from_secs(3)).await?;
+        }
+        if !on_row(&self.lines()) {
+            return Err(Error::Unexpected);
+        }
+        self.press_quiet(b"d", Duration::from_secs(3)).await?;
+        if self.recognize().prompt.map(|p| p.0) != Some(Prompt::ConfirmDelete) {
+            return Err(Error::Unexpected);
+        }
+        let r = self
+            .press_until(b"y\r", |r| (r.page == Page::BoardList && r.prompt.is_none()) || r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey))
+            .await
+            .map_err(|e| e.at("移出我的最愛"))?;
+        if r.prompt.is_some() {
+            let msg = self.message_text();
+            self.press_until(b" ", |r| r.page == Page::BoardList && r.prompt.is_none()).await?;
+            return Err(Error::FavoriteRefused(msg));
+        }
+        self.favorites().await
     }
 
     /// 信箱：回主選單、M、Enter 到【私人信件區】、再 Enter 讀信（(R)ead）。
@@ -932,17 +1186,29 @@ impl Client {
 
     /// 打開目前看板的第 `number` 篇，讀完所有頁，回到列表，回傳組合好的文章
     pub async fn read_article(&mut self, number: u32) -> Result<Article> {
+        self.read_article_with(number, |_, _| {}).await
+    }
+
+    /// 同 `read_article`，但在翻頁途中會把已讀到的內容（第 1 頁、中間進度）透過 `on_progress` 先送出來
+    pub async fn read_article_with(&mut self, number: u32, on_progress: impl FnMut(Article, bool)) -> Result<Article> {
         self.leave_article().await?;
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
         self.goto_number(number).await?;
-        self.read_at_cursor().await
+        self.read_at_cursor_with(on_progress).await
     }
 
     /// 現在是不是在搜尋模式（列表第一列是「系列《板名》」）
     pub fn searching(&self) -> bool {
         self.recognize().page == Page::ArticleList && list::searching(&self.lines())
+    }
+
+    /// 回到看板的完整列表：開著文章先關掉，在搜尋結果裡就離開搜尋。
+    /// 之後用編號（Target::Number）指的就是完整列表的編號
+    pub async fn back_to_full_list(&mut self) -> Result<()> {
+        self.leave_article().await?;
+        self.leave_search().await
     }
 
     /// 離開搜尋模式：搜尋模式下按 ← 回到完整列表（一般列表的 ← 會離開看板，所以只在搜尋模式按）
@@ -1005,11 +1271,15 @@ impl Client {
 
     /// 用文章代碼打開文章（搜尋「文章代碼」、從搜尋結果重新打開）
     pub async fn read_aid(&mut self, aid: &str) -> Result<Article> {
+        self.read_aid_with(aid, |_, _| {}).await
+    }
+
+    pub async fn read_aid_with(&mut self, aid: &str, on_progress: impl FnMut(Article, bool)) -> Result<Article> {
         if !self.logged_in {
             return Err(Error::NotLoggedIn);
         }
         self.goto_aid(aid).await?;
-        self.read_at_cursor().await
+        self.read_at_cursor_with(on_progress).await
     }
 
     /// 看板內搜尋，回傳搜尋結果的列表（第一列變成「系列《板名》」，PTT 停在搜尋模式）。
@@ -1080,8 +1350,9 @@ impl Client {
     /// 最下面那個「按任意鍵繼續」訊息的文字
     fn message_text(&self) -> String {
         let lines = self.lines();
-        // 訊息可能在提示列上方（例如「找不到這個文章代碼…」在第 23 列，按任意鍵在最後一列）
-        let text: Vec<String> = lines[ROWS - 3..]
+        // 訊息可能在提示列上方（例如「找不到這個文章代碼…」在倒數第二列，按任意鍵在最後一列）
+        let start = lines.len().saturating_sub(3);
+        let text: Vec<String> = lines[start..]
             .iter()
             .map(|l| l.replace("請按任意鍵繼續", "").replace("按任意鍵繼續", ""))
             .map(|l| l.trim_matches(|c: char| c.is_whitespace() || "[]【】★◆▲:：".contains(c)).to_string())
@@ -1092,12 +1363,16 @@ impl Client {
 
     /// 打開置底文章（沒有編號）：按 $ 到列表最底（置底都在那裡），往上找標題相符的那一列
     pub async fn read_pinned(&mut self, title: &str) -> Result<Article> {
+        self.read_pinned_with(title, |_, _| {}).await
+    }
+
+    pub async fn read_pinned_with(&mut self, title: &str, on_progress: impl FnMut(Article, bool)) -> Result<Article> {
         self.leave_article().await?;
         if self.recognize().page != Page::ArticleList {
             return Err(Error::Unexpected);
         }
         self.goto_pinned(title).await?;
-        self.read_at_cursor().await
+        self.read_at_cursor_with(on_progress).await
     }
 
     /// 把游標移到標題相符的置底文章
@@ -1262,7 +1537,8 @@ impl Client {
         match step {
             Step::Confirm => {
                 let lines = self.lines();
-                let ok = lines[ROWS - 3..].iter().any(|l| l.contains(text));
+                let start = lines.len().saturating_sub(3);
+                let ok = lines[start..].iter().any(|l| l.contains(text));
                 if !ok {
                     self.press_for(b"n\r", |c| matches!(Client::push_step(c)?, Step::List | Step::Message(_)).then_some(())).await?;
                     return Err(Error::TextMismatch);
@@ -1339,7 +1615,7 @@ impl Client {
             Some((Prompt::CommentInput, _)) => return Some(Step::Input(None)),
             _ => {}
         }
-        if let Some(k) = self.classic_input(&lines[ROWS - 1]) {
+        if let Some(k) = self.classic_input(lines.last().map(String::as_str).unwrap_or("")) {
             return Some(Step::Input(Some(k)));
         }
         (r.page == Page::ArticleList && r.prompt.is_none()).then_some(Step::List)
@@ -1395,6 +1671,184 @@ impl Client {
         let user = self.user.clone().unwrap_or_default();
         Ok(list::parse(&self.lines())
             .and_then(|l| l.items.iter().filter(|i| !i.pinned && i.author.eq_ignore_ascii_case(&user) && i.title == title).filter_map(|i| i.number).max()))
+    }
+
+    /// 修改自己的文章內文（保留檔頭、簽名分隔線 `--`、發信站與推文）。只在使用者明確按下送出後呼叫。
+    /// 流程（mbbsd/bbs.c edit_post()）：核對游標上是自己的文章 → E →（若有自己的留言選「1 文章內文」）→
+    /// 編輯器跳過檔頭 → 刪掉舊內文（停在 `--`／`※ 發信站:`／推文前）→ 打新內文、核對 → Ctrl-X → s 存檔。
+    /// 任何一步不符或遇到需扣稿費提示就放棄，不損壞原文
+    pub async fn edit_article(&mut self, target: &Target, body: &str) -> Result<()> {
+        let lines = prepare_body(body)?;
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        let user = self.user.clone().ok_or(Error::NotLoggedIn)?;
+        self.leave_article().await?;
+        if self.recognize().page != Page::ArticleList {
+            return Err(Error::Unexpected);
+        }
+        self.goto_target(target).await?;
+        // 核對游標就在自己的未刪文章上，避免誤改別人的文或進錯畫面
+        let cur = list::parse(&self.lines()).and_then(|l| l.cursor().cloned()).ok_or(Error::Unexpected)?;
+        if cur.deleted() || !cur.author.eq_ignore_ascii_case(&user) {
+            return Err(Error::EditRefused("只能修改自己的文章".into()));
+        }
+        self.press_quiet(b"E", Duration::from_secs(3)).await?;
+        let mut step = match Client::post_step(self) {
+            Some(PostStep::List) => return Err(Error::EditRefused("PTT 沒有讓這個帳號修改這篇文章".into())),
+            Some(s) => s,
+            None => return Err(Error::Unexpected),
+        };
+        if step == PostStep::EditChoice {
+            step = self
+                .press_for(b"1\r", |c| Client::post_step(c).filter(|s| *s != PostStep::EditChoice))
+                .await
+                .map_err(|e| e.at("選擇修改文章"))?;
+        }
+        match step {
+            PostStep::Editor => {}
+            PostStep::Message(m) => {
+                self.close_messages().await?;
+                return Err(Error::EditRefused(m));
+            }
+            PostStep::List => return Err(Error::EditRefused("PTT 沒有讓這個帳號修改這篇文章".into())),
+            _ => return Err(Error::Unexpected),
+        }
+        // 編輯器一開始停在檔頭（作者／標題／時間 + 空行）：核對後才往下移
+        let head = self.lines();
+        let has_header = head.first().is_some_and(|l| l.trim_start().starts_with("作者"))
+            && head.get(1).is_some_and(|l| l.trim_start().starts_with("標題"))
+            && head.get(2).is_some_and(|l| l.trim_start().starts_with("時間"));
+        if !has_header {
+            self.abort_editor().await?;
+            return Err(Error::Unexpected);
+        }
+        let body_start = if head.get(3).is_some_and(|l| l.trim().is_empty()) { 4 } else { 3 };
+        while self.term.cursor().0 < body_start {
+            self.press_quiet(b"\x1b[B", Duration::from_secs(2)).await?;
+            if self.recognize().page != Page::Editor {
+                return Err(Error::Unexpected);
+            }
+        }
+        // 刪掉舊內文：停在 `--`、發信站／編輯紀錄、推文，或檔尾空白處
+        let rows = self.term.rows();
+        let mut reached_footer = false;
+        for _ in 0..(POST_MAX_LINES + 50) {
+            let r = self.term.cursor().0;
+            if r >= rows - 1 {
+                break;
+            }
+            let screen = self.lines();
+            if is_edit_footer(&screen[r]) || screen[r..rows - 1].iter().all(|l| l.trim().is_empty()) {
+                reached_footer = true;
+                break;
+            }
+            self.press_quiet(b"\x19", Duration::from_secs(2)).await?;
+            if self.recognize().page != Page::Editor {
+                return Err(Error::Unexpected);
+            }
+        }
+        if !reached_footer {
+            self.abort_editor().await?;
+            return Err(Error::EditRefused("原文章太長，請改用終端機模式修改".into()));
+        }
+        // 在游標位置（`--`／發信站上方）逐行插入新內文
+        for line in &lines {
+            let keys = format!("{line}\r");
+            self.press_quiet(keys.as_bytes(), Duration::from_secs(2)).await?;
+        }
+        if !self.editor_shows_tail(&lines) {
+            self.abort_editor().await?;
+            return Err(Error::TextMismatch);
+        }
+        let step = self.press_for(b"\x18", |c| Client::post_step(c).filter(|s| *s != PostStep::Editor)).await.map_err(|e| e.at("存檔"))?;
+        if step != PostStep::Save {
+            return Err(Error::Unexpected);
+        }
+        let step = self
+            .press_for(b"s\r", |c| Client::post_step(c).filter(|s| *s != PostStep::Save))
+            .await
+            .map_err(|e| e.at("儲存修改"))?;
+        match step {
+            PostStep::List => Ok(()),
+            PostStep::EditTitleFee(line) => {
+                let _ = self.press_for(b"n\r", |c| Client::post_step(c).filter(|s| !matches!(s, PostStep::EditTitleFee(_)))).await;
+                let _ = self.close_messages().await;
+                Err(Error::EditRefused(format!(
+                    "{}（App 不會自動扣稿費，已取消）",
+                    line.trim_end_matches(|c: char| c.is_whitespace() || "[]()yYnN/？?:：".contains(c))
+                )))
+            }
+            PostStep::Message(m) => {
+                self.close_messages().await?;
+                Err(Error::EditRefused(m))
+            }
+            _ => Err(Error::Unexpected),
+        }
+    }
+
+    /// 刪除自己的文章（mbbsd/bbs.c del_post()）。只在使用者明確確認後呼叫。
+    /// 核對游標上是自己的文章 → d →「請確定移除」→ y。遇到需付清潔費或禁止自刪一律拒絕並取消
+    pub async fn delete_article(&mut self, target: &Target) -> Result<()> {
+        if !self.logged_in {
+            return Err(Error::NotLoggedIn);
+        }
+        let user = self.user.clone().ok_or(Error::NotLoggedIn)?;
+        self.leave_article().await?;
+        if self.recognize().page != Page::ArticleList {
+            return Err(Error::Unexpected);
+        }
+        self.goto_target(target).await?;
+        let cur = list::parse(&self.lines()).and_then(|l| l.cursor().cloned()).ok_or(Error::Unexpected)?;
+        if cur.deleted() || !cur.author.eq_ignore_ascii_case(&user) {
+            return Err(Error::DeleteRefused("只能刪除自己的文章".into()));
+        }
+        self.press_quiet(b"d", Duration::from_secs(3)).await?;
+        match self.recognize().prompt {
+            None if self.recognize().page == Page::ArticleList => {
+                return Err(Error::DeleteRefused("PTT 沒有讓這個帳號刪除這篇文章".into()));
+            }
+            Some((Prompt::DeleteFee, i)) => {
+                let line = self.lines()[i].trim().to_string();
+                self.decline_delete_fee(&line).await?;
+                return Err(Error::DeleteRefused(format!("{line}（App 不會自動付清潔費，已取消）")));
+            }
+            Some((Prompt::PressAnyKey, _)) => {
+                let msg = self.message_text();
+                self.close_messages().await?;
+                return Err(Error::DeleteRefused(msg));
+            }
+            Some((Prompt::ConfirmDelete, _)) => {}
+            _ => return Err(Error::Unexpected),
+        }
+        let r = self
+            .press_until(b"y\r", |r| {
+                (r.page == Page::ArticleList && r.prompt.is_none())
+                    || matches!(r.prompt.map(|p| p.0), Some(Prompt::DeleteFee | Prompt::PressAnyKey))
+            })
+            .await
+            .map_err(|e| e.at("刪除文章"))?;
+        match r.prompt {
+            None => Ok(()),
+            Some((Prompt::DeleteFee, i)) => {
+                let line = self.lines()[i].trim().to_string();
+                self.decline_delete_fee(&line).await?;
+                Err(Error::DeleteRefused(format!("{line}（App 不會自動付清潔費，已取消）")))
+            }
+            Some((Prompt::PressAnyKey, _)) => {
+                let msg = self.message_text();
+                self.close_messages().await?;
+                Err(Error::DeleteRefused(msg))
+            }
+            _ => Err(Error::Unexpected),
+        }
+    }
+
+    async fn decline_delete_fee(&mut self, line: &str) -> Result<()> {
+        if line.contains("[y/N]") || line.contains("[Y/n]") || line.contains("(Y/N)") || line.contains("[N]") || line.contains("[n]") {
+            let _ = self.press_until(b"n\r", |r| at_rest(r) || r.prompt.map(|p| p.0) == Some(Prompt::PressAnyKey)).await;
+        }
+        self.close_messages().await
     }
 
     /// 回文到看板（不引用原文、用原標題）。只在使用者明確按下送出後呼叫。流程（mbbsd/bbs.c do_generalboardreply()）：
@@ -1598,7 +2052,8 @@ impl Client {
     /// 編輯器：確認是空的、打內文、核對、存檔（s）、簽名檔選 0。回傳存檔之後的畫面。存檔前不對就放棄
     async fn type_and_save(&mut self, lines: &[String]) -> Result<PostStep> {
         // 看板有發文範本（編輯器一開始就有字）：放棄
-        if self.lines()[..ROWS - 1].iter().any(|l| !l.trim().is_empty()) {
+        let rows = self.term.rows();
+        if self.lines()[..rows - 1].iter().any(|l| !l.trim().is_empty()) {
             self.abort_editor().await?;
             return Err(Error::PostTemplate);
         }
@@ -1666,7 +2121,8 @@ impl Client {
 
     /// 編輯器畫面上看得到內文的最後幾行（依序、連續）
     fn editor_shows_tail(&self, lines: &[String]) -> bool {
-        let screen: Vec<String> = self.lines()[..ROWS - 1].iter().map(|l| l.trim_end().to_string()).collect();
+        let rows = self.term.rows();
+        let screen: Vec<String> = self.lines()[..rows - 1].iter().map(|l| l.trim_end().to_string()).collect();
         let k = lines.len().min(8);
         let tail: Vec<&str> = lines[lines.len() - k..].iter().map(|l| l.trim_end()).collect();
         screen.windows(k).any(|w| w.iter().map(String::as_str).eq(tail.iter().copied()))
@@ -1708,6 +2164,8 @@ impl Client {
             Some((Prompt::MailQuota, i)) => return Some(PostStep::Quota(lines[i].trim().to_string())),
             Some((Prompt::MailBackup, _)) => return Some(PostStep::Backup),
             Some((Prompt::MailSent, _)) => return Some(PostStep::Sent),
+            Some((Prompt::EditChoice, _)) => return Some(PostStep::EditChoice),
+            Some((Prompt::EditTitleFee, i)) => return Some(PostStep::EditTitleFee(lines[i].trim().to_string())),
             Some((Prompt::PressAnyKey, i)) => {
                 if self.rules.find_prompt(&lines, Prompt::PostDone).is_some() {
                     return Some(PostStep::Done);
@@ -1728,28 +2186,51 @@ impl Client {
 
     /// 打開游標所在的文章，讀完所有頁，回到列表
     async fn read_at_cursor(&mut self) -> Result<Article> {
-        self.press_until(b"r", |r| r.page == Page::Article).await.map_err(|e| e.at("打開文章"))?;
-        let mut pages = Vec::new();
-        loop {
-            let page = article::parse(&self.lines()).ok_or(Error::Unexpected)?;
-            let last = page.position.is_last_page();
-            let n = page.position.page;
-            pages.push(page);
-            if last || pages.len() >= MAX_PAGES {
-                break;
+        self.read_at_cursor_with(|_, _| {}).await
+    }
+
+    /// 打開游標所在的文章，讀完所有頁，回到列表。
+    /// 讀完第 1 頁就先呼叫 `on_progress(article, more)`，`more = true` 表示後面還在翻頁，
+    /// `more = false` 表示最後一頁已齊（在送出 `q` 離開前就先送給介面顯示）。
+    /// 純閱讀開文／翻頁使用較短的 `READ_PAGE_GAP`，結束後必定還原原本的送鍵間隔
+    async fn read_at_cursor_with(&mut self, mut on_progress: impl FnMut(Article, bool)) -> Result<Article> {
+        let saved_gap = self.gap;
+        self.gap = saved_gap.min(READ_PAGE_GAP);
+        let result = async {
+            self.press_until(b"r", |r| r.page == Page::Article).await.map_err(|e| e.at("打開文章"))?;
+            let mut pages = Vec::new();
+            let mut last_emit = Instant::now();
+            loop {
+                let page = article::parse(&self.lines()).ok_or(Error::Unexpected)?;
+                let last = page.position.is_last_page();
+                let n = page.position.page;
+                pages.push(page);
+                if last || pages.len() >= MAX_PAGES {
+                    break;
+                }
+                if pages.len() == 1 || pages.len() % 3 == 0 || last_emit.elapsed() >= Duration::from_millis(250) {
+                    on_progress(article::assemble(&pages), true);
+                    last_emit = Instant::now();
+                }
+                // 下一頁（最後一頁再按會離開文章，所以上面先判斷）
+                self.press(b" ").await.map_err(|e| e.at("文章翻頁"))?;
+                if self.recognize().page != Page::Article {
+                    break;
+                }
+                // 頁碼沒前進代表 PTT 沒翻頁：不再繼續，避免無窮迴圈
+                if article::parse(&self.lines()).is_none_or(|p| p.position.page <= n) {
+                    break;
+                }
             }
-            // 下一頁（最後一頁再按會離開文章，所以上面先判斷）
-            self.press(b" ").await.map_err(|e| e.at("文章翻頁"))?;
-            if self.recognize().page != Page::Article {
-                break;
-            }
-            // 頁碼沒前進代表 PTT 沒翻頁：不再繼續，避免無窮迴圈
-            if article::parse(&self.lines()).is_none_or(|p| p.position.page <= n) {
-                break;
-            }
+            let assembled = article::assemble(&pages);
+            // 在退回列表前先送出完整內容，介面不必多等一次 q 的來回
+            on_progress(assembled.clone(), false);
+            self.leave_article().await?;
+            Ok(assembled)
         }
-        self.leave_article().await?;
-        Ok(article::assemble(&pages))
+        .await;
+        self.gap = saved_gap;
+        result
     }
 }
 
@@ -1808,13 +2289,8 @@ mod tests {
                 b
             }),
             ("", draw(&fixture("ptt2-main-menu"))),
-            ("s", {
-                let mut b = b"\x1b[24;1H".to_vec();
-                b.extend("請輸入看板名稱(按空白鍵自動搜尋): ".as_bytes());
-                b
-            }),
-            // 看板名稱不分大小寫：用小寫進板，列表上是 Test
-            ("test\r", list.clone()),
+            // s、看板名稱、Enter 一次送出。看板名稱不分大小寫：用小寫進板，列表上是 Test
+            ("stest\r", list.clone()),
             ("20020\r", list_at_20020.clone()),
             ("r", draw(&fixture("ptt2-article-new-comments"))),
             ("q", list_at_20020.clone()),
@@ -1858,7 +2334,7 @@ mod tests {
     /// 登入並進 Test 板（列表游標在 20024）
     async fn in_board(mut steps: Vec<(&str, Vec<u8>)>) -> Client {
         let list = draw(&fixture("ptt2-article-list"));
-        let mut all = vec![("tester00,\r", password_prompt()), ("secret\r", draw(&fixture("ptt2-main-menu"))), ("s", b"\x1b[24;1H".to_vec()), ("Test\r", list)];
+        let mut all = vec![("tester00,\r", password_prompt()), ("secret\r", draw(&fixture("ptt2-main-menu"))), ("sTest\r", list)];
         all.append(&mut steps);
         let mut c = client(all);
         c.login("tester00", "secret", false).await.unwrap();
@@ -2065,10 +2541,9 @@ mod tests {
             ("\x1b[D", draw(&fixture("ptt2-main-menu"))),
             ("F", draw(&fixture("ptt2-main-menu"))),
             ("\r", draw(&fixture("ptt2-favorites"))),
-            // 從我的最愛進看板：先按 ← 回主選單，再 s
+            // 從我的最愛進看板：先按 ← 回主選單，再一次送出 s、看板名稱、Enter
             ("\x1b[D", draw(&fixture("ptt2-main-menu"))),
-            ("s", b"\x1b[24;1H".to_vec()),
-            ("Test\r", draw(&fixture("ptt2-article-list"))),
+            ("sTest\r", draw(&fixture("ptt2-article-list"))),
         ])
         .await;
         let favs = c.favorites().await.unwrap();
@@ -2101,8 +2576,7 @@ mod tests {
             ("\r", no_mail),
             (" ", draw(&fixture("ptt2-mail-menu"))),
             ("\x1b[D", draw(&fixture("ptt2-main-menu"))),
-            ("s", b"\x1b[24;1H".to_vec()),
-            ("Test\r", draw(&fixture("ptt2-article-list"))),
+            ("sTest\r", draw(&fixture("ptt2-article-list"))),
         ]);
         c.login("tester00", "secret", false).await.unwrap();
         assert!(c.mailbox().await.unwrap().is_empty());
@@ -2453,8 +2927,7 @@ mod tests {
         let mut c = client(vec![
             ("tester00,\r", password_prompt()),
             ("secret\r", draw(&fixture("ptt2-main-menu"))),
-            ("s", b"\x1b[24;1H".to_vec()),
-            ("Test\r", draw(&list.replace("[測試] 測試吧 Test bar", "    你有新信件         "))),
+            ("sTest\r", draw(&list.replace("[測試] 測試吧 Test bar", "    你有新信件         "))),
         ]);
         c.login("tester00", "secret", false).await.unwrap();
         let l = c.enter_board("Test").await.unwrap();
@@ -2519,6 +2992,26 @@ mod tests {
         .await;
         c.search(&Search::Title("測試".into())).await.unwrap();
         assert!(matches!(c.push(&Target::Number(20024), PushKind::Push, "推").await, Err(Error::SearchMode)));
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn back_to_full_list_leaves_article_and_search() {
+        // 在搜尋結果裡開著文章：q 關文章、← 離開搜尋；已經在完整列表就不按任何鍵
+        let mut c = in_board(vec![
+            ("/", list_with(&[(24, "搜尋標題: ")])),
+            ("測試", list_with(&[(24, "搜尋標題: 測試")])),
+            ("\r", search_results()),
+            ("r", draw(&fixture("ptt2-article-new-comments"))),
+            ("q", search_results()),
+            ("\x1b[D", list()),
+        ])
+        .await;
+        c.search(&Search::Title("測試".into())).await.unwrap();
+        c.read_at_cursor().await.unwrap();
+        c.back_to_full_list().await.unwrap();
+        assert!(!c.searching());
+        c.back_to_full_list().await.unwrap();
         assert!(done(&c));
     }
 
@@ -2609,5 +3102,323 @@ mod tests {
         assert!(matches!(c.enter_board("Test").await, Err(Error::NotLoggedIn)));
         c.logged_in = true;
         assert!(matches!(c.enter_board("Te st;").await, Err(Error::NoSuchBoard(_))));
+    }
+
+    /// 畫一個帶有游標位置的編輯器畫面（row/col 從 1 起）
+    fn draw_editor(lines: &[&str], row: usize, col: usize) -> Vec<u8> {
+        let mut out = b"\x1b[H\x1b[2J".to_vec();
+        for (i, line) in lines.iter().enumerate() {
+            out.extend_from_slice(format!("\x1b[{};1H{}", i + 1, line).as_bytes());
+        }
+        out.extend_from_slice(format!("\x1b[24;1H 編輯文章  ({row},{col})  [插入]  (^X)存檔離開").as_bytes());
+        out.extend_from_slice(format!("\x1b[{row};{col}H").as_bytes());
+        out
+    }
+
+    /// 列表裡游標停在 tester00 自己發的第 20024 篇
+    fn own_list() -> Vec<u8> {
+        draw(&fixture("ptt2-article-list").replace("p002         □", "tester00     □"))
+    }
+
+    #[tokio::test]
+    async fn add_and_remove_favorite() {
+        let favs_base = fixture("ptt2-favorites");
+        let favs_with_bug = favs_base
+            .replace(">     1 ˇSYSOP", "      1 ˇSYSOP")
+            .replace(
+                "      9   Ptt2NewBoard 嘰哩 Σ[初　診]批踢踢兔看板連署、申請       看板總管\n",
+                "      9   Ptt2NewBoard 嘰哩 Σ[初　診]批踢踢兔看板連署、申請       看板總管\n>    10 ˇPttBug       嘰哩 ◎Ptt的臭蟲回報區\n",
+            );
+        let fav_prompt = favs_base
+            .replace("【看板列表】                       批踢踢兔", "【 增加我的最愛 】")
+            .replace(
+                "[y]列出全部 [→]進入 [s]找看板 [/]搜尋 [c]新文章 [S]排序 [PgUp]上頁 [PgDn]下頁",
+                "請輸入欲加入的看板名稱(按空白鍵自動搜尋)：",
+            );
+        let fav_prompt_typed = fav_prompt.replace(
+            "請輸入欲加入的看板名稱(按空白鍵自動搜尋)：",
+            "請輸入欲加入的看板名稱(按空白鍵自動搜尋)：PttBug",
+        );
+        let fav_del_confirm = favs_with_bug.replace(
+            " 我的最愛  (a)增加看板 (d)刪除 (g)新增目錄 (M)移動位置      (←)回上層 (h)說明",
+            "你確定刪除嗎? [N/y]",
+        );
+        let main = draw(&fixture("ptt2-main-menu"));
+        let mut c = client(vec![
+            ("tester00,\r", password_prompt()),
+            ("secret\r", main.clone()),
+            // add_favorite("PttBug")
+            ("F", main.clone()),
+            ("\r", draw(&favs_base)),
+            ("a", draw(&fav_prompt)),
+            ("PttBug", draw(&fav_prompt_typed)),
+            ("\r", draw(&favs_with_bug)),
+            ("\x1b[D", main.clone()),
+            ("F", main.clone()),
+            ("\r", draw(&favs_with_bug)),
+            // remove_favorite("PttBug")
+            ("\x1b[D", main.clone()),
+            ("F", main.clone()),
+            ("\r", draw(&favs_with_bug)),
+            ("d", draw(&fav_del_confirm)),
+            ("y\r", draw(&favs_base)),
+            ("\x1b[D", main.clone()),
+            ("F", main.clone()),
+            ("\r", draw(&favs_base)),
+        ]);
+        c.login("tester00", "secret", false).await.unwrap();
+        let after_add = c.add_favorite("PttBug").await.unwrap();
+        assert_eq!(after_add.len(), 10);
+        assert!(after_add.iter().any(|r| r.name == "PttBug"));
+        let after_rm = c.remove_favorite("PttBug").await.unwrap();
+        assert_eq!(after_rm.len(), 9);
+        assert!(!after_rm.iter().any(|r| r.name == "PttBug"));
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn edit_own_article_preserves_header_and_footer_and_handles_choice() {
+        let ed_initial = draw_editor(
+            &[
+                "作者: tester00 (測試) 看板: Test",
+                "標題: [測試] 原文",
+                "時間: Mon Dec 14 17:00:00 2026",
+                "",
+                "舊內文第一行",
+                "舊內文第二行",
+                "--",
+                "※ 發信站: 批踢踢兔(ptt2.cc)",
+                "推 other: 留言保留",
+            ],
+            1,
+            1,
+        );
+        let ed_row2 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "舊內文第一行", "舊內文第二行", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            2,
+            1,
+        );
+        let ed_row3 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "舊內文第一行", "舊內文第二行", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            3,
+            1,
+        );
+        let ed_row4 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "舊內文第一行", "舊內文第二行", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            4,
+            1,
+        );
+        let ed_row5 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "舊內文第一行", "舊內文第二行", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            5,
+            1,
+        );
+        let ed_del1 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "舊內文第二行", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            5,
+            1,
+        );
+        let ed_del2 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            5,
+            1,
+        );
+        let ed_ins1 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "新內文一", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            6,
+            1,
+        );
+        let ed_ins2 = draw_editor(
+            &["作者: tester00 (測試) 看板: Test", "標題: [測試] 原文", "時間: Mon Dec 14 17:00:00 2026", "", "新內文一", "新內文二", "--", "※ 發信站: 批踢踢兔(ptt2.cc)"],
+            7,
+            1,
+        );
+        let mut c = client(vec![
+            ("tester00,\r", password_prompt()),
+            ("secret\r", draw(&fixture("ptt2-main-menu"))),
+            ("sTest\r", own_list()),
+            ("E", list_with(&[(24, "編輯: [1] 文章內文 [2] 我的留言 [q] 取消: ")])),
+            ("1\r", ed_initial),
+            ("\x1b[B", ed_row2),
+            ("\x1b[B", ed_row3),
+            ("\x1b[B", ed_row4),
+            ("\x1b[B", ed_row5),
+            ("\x19", ed_del1),
+            ("\x19", ed_del2),
+            ("新內文一\r", ed_ins1),
+            ("新內文二\r", ed_ins2),
+            ("\x18", draw("確定要儲存檔案嗎？[S]儲存 (A)放棄")),
+            ("s\r", own_list()),
+        ]);
+        c.login("tester00", "secret", false).await.unwrap();
+        c.enter_board("Test").await.unwrap();
+        c.edit_article(&Target::Number(20024), "新內文一\n新內文二").await.unwrap();
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn edit_and_delete_refuse_others_articles_without_sending_keys() {
+        let mut c = in_board(vec![]).await;
+        // 第 20024 篇的作者是 ooqq，不是 tester00：不按 E 也不按 d
+        assert!(matches!(c.edit_article(&Target::Number(20024), "改別人").await, Err(Error::EditRefused(_))));
+        assert!(matches!(c.delete_article(&Target::Number(20024)).await, Err(Error::DeleteRefused(_))));
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn delete_own_article_and_refuse_cleaning_fee_or_forbidden() {
+        let mut c = client(vec![
+            ("tester00,\r", password_prompt()),
+            ("secret\r", draw(&fixture("ptt2-main-menu"))),
+            ("sTest\r", own_list()),
+            // 1. 正常刪除
+            ("d", list_with(&[(24, "請確定移除(Y/N/R修改標題)?[N]")])),
+            ("y\r", own_list()),
+            // 2. 看板禁止自刪
+            ("d", list_with(&[(24, " ◆ 抱歉，本看板目前禁止自刪文章。                      [按任意鍵繼續]")])),
+            (" ", own_list()),
+            // 3. 遇到清潔費：自動選 n 拒絕
+            ("d", list_with(&[(24, "請確定移除(Y/N/R修改標題)?[N]")])),
+            ("y\r", list_with(&[(24, "刪除此文要 10 Ptt幣，確定(Y/N)?[N]")])),
+            ("n\r", own_list()),
+        ]);
+        c.login("tester00", "secret", false).await.unwrap();
+        c.enter_board("Test").await.unwrap();
+        c.delete_article(&Target::Number(20024)).await.unwrap();
+        match c.delete_article(&Target::Number(20024)).await {
+            Err(Error::DeleteRefused(m)) => assert!(m.contains("禁止自刪"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        match c.delete_article(&Target::Number(20024)).await {
+            Err(Error::DeleteRefused(m)) => assert!(m.contains("清潔費"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn streaming_read_emits_first_page_before_finishing() {
+        let p1 = draw(
+            " 作者  tester00 (測試)                                        看板  Test\n\
+             標題  [測試] 多頁串流\n\
+             時間  Mon Dec 14 22:00:00 2026\n\
+             ───────────────────────────────────────\n\
+             第一頁內文\n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+              瀏覽 第 1/2 頁 ( 50%)  目前顯示: 第 01~22 行 (y)回應(X)留言  (←)離開(h)說明",
+        );
+        let p2 = draw(
+            "第二頁內文\n\
+             推 friend: 推推                                               12/14 22:01\n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+             \n\
+              瀏覽 第 2/2 頁 (100%)  目前顯示: 第 23~25 行 (y)回應(X)留言  (←)離開(h)說明",
+        );
+        let mut c = in_board(vec![("r", p1), (" ", p2), ("q", list())]).await;
+        let mut updates: Vec<(usize, usize, bool)> = Vec::new();
+        let full = c
+            .read_article_with(20024, |a, more| {
+                updates.push((a.body.len(), a.replies.len(), more));
+            })
+            .await
+            .unwrap();
+        assert!(updates.len() >= 2, "expected first page + final progress, got {updates:?}");
+        assert_eq!((updates[0].1, updates[0].2), (0, true), "first page should arrive before page 2 pushes");
+        assert_eq!(updates.last().unwrap().2, false, "final progress before leave_article should set more=false");
+        assert_eq!(full.replies.len(), 1);
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn tall_terminal_parses_80_row_article() {
+        let mut screen = b"\x1b[H\x1b[2J".to_vec();
+        screen.extend_from_slice("\x1b[1;1H 作者  tester00 (測試)                                        看板  Test".as_bytes());
+        screen.extend_from_slice("\x1b[2;1H 標題  [測試] 80列終端機".as_bytes());
+        screen.extend_from_slice("\x1b[3;1H 時間  Mon Dec 14 22:00:00 2026".as_bytes());
+        screen.extend_from_slice("\x1b[4;1H───────────────────────────────────────".as_bytes());
+        for row in 5..=60 {
+            screen.extend_from_slice(format!("\x1b[{row};1H第 {row} 列內文").as_bytes());
+        }
+        screen.extend_from_slice(
+            format!("\x1b[{TALL_ROWS};1H  瀏覽 第 1/1 頁 (100%)  目前顯示: 第 01~60 行 (y)回應(X)留言  (←)離開(h)說明").as_bytes(),
+        );
+        let mut list80 = b"\x1b[H\x1b[2J".to_vec();
+        for (i, line) in fixture("ptt2-article-list").lines().enumerate() {
+            let r = if i == 23 { TALL_ROWS } else { i + 1 };
+            list80.extend_from_slice(format!("\x1b[{r};1H{line}").as_bytes());
+        }
+        let steps: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (b"tester00,\r".to_vec(), password_prompt()),
+            (b"secret\r".to_vec(), draw(&fixture("ptt2-main-menu"))),
+            (b"sTest\r".to_vec(), list80.clone()),
+            (b"r".to_vec(), screen),
+            (b"q".to_vec(), list80),
+        ];
+        let mut c = Client::with_rows(Conn::Script(Script::new(welcome(), steps)), Rules::builtin(), TALL_ROWS).without_pacing();
+        c.login("tester00", "secret", false).await.unwrap();
+        c.enter_board("Test").await.unwrap();
+        let a = c.read_article(20024).await.unwrap();
+        assert_eq!(a.header.unwrap().title, "[測試] 80列終端機");
+        assert!(a.body.len() >= 56, "expected 80-row single page to contain all 56 body lines, got {}", a.body.len());
+        assert!(done(&c));
+    }
+
+    #[tokio::test]
+    async fn enter_board_handles_multi_page_welcome_and_recover() {
+        let mut welcome1 = "\x1b[H\x1b[2J\x1b[5;1H=== 看板進板畫面 ===".as_bytes().to_vec();
+        welcome1.extend_from_slice("\x1b[24;1H請按任意鍵繼續".as_bytes());
+        let welcome2 = "\x1b[H\x1b[2J\x1b[10;1H  [板主公告：投票進行中]".as_bytes().to_vec();
+        let steps: Vec<(Vec<u8>, Vec<u8>)> = vec![
+            (b"tester00,\r".to_vec(), password_prompt()),
+            (b"secret\r".to_vec(), draw(&fixture("ptt2-main-menu"))),
+            (b"sTest\r".to_vec(), welcome1),
+            (b" ".to_vec(), welcome2),
+            (b" ".to_vec(), draw(&fixture("ptt2-article-list"))),
+            // recover_to_main_menu 從文章列表退回主選單
+            (b"\x1b[D".to_vec(), draw(&fixture("ptt2-main-menu"))),
+        ];
+        let mut c = Client::new(Conn::Script(Script::new(welcome(), steps)), Rules::builtin()).without_pacing();
+        c.login("tester00", "secret", false).await.unwrap();
+        let list = c.enter_board("Test").await.unwrap();
+        assert_eq!(list.board, "Test");
+        c.recover_to_main_menu().await.unwrap();
+        assert_eq!(c.recognize().page, Page::MainMenu);
+        assert!(done(&c));
     }
 }

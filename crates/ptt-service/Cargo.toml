@@ -1,0 +1,16 @@
+[package]
+name = "ptt-service"
+version = "0.1.0"
+edition = "2024"
+description = "PTT 連線 actor：一條執行緒持有連線與本機快取，介面送指令、收事件；和介面框架無關"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ptt-core = { path = "../ptt-core" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

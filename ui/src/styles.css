@@ -41,7 +41,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 @media (min-width: 42rem) { .screen { border-left: 1px solid var(--line); border-right: 1px solid var(--line); } }
 .top { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: var(--s3) var(--s4); padding-top: max(var(--s3), env(safe-area-inset-top)); }
 .feed { flex: 1; }
-.item { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); contain: layout paint; }
+/* 長列表：畫面外的項目先不排版、不繪製（瀏覽器內建的虛擬化；搜尋文字、螢幕閱讀器照常）。
+   intrinsic-size 是還沒畫過時的估計高度，auto 會記住畫過的實際高度，捲動條不會跳 */
+.item { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); contain: layout paint; content-visibility: auto; contain-intrinsic-size: auto 4.5rem; }
 .chip { font-size: 0.75rem; line-height: 1.4; padding: 0 var(--s2); border-radius: 999px; background: var(--chip); color: var(--muted); }
 /* 圖示按鈕固定 44px（WCAG 的 44×44）：圖示不是文字，不跟著系統字級放大，把空間留給標題 */
 .icon-btn { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 999px; }
@@ -60,7 +62,7 @@ svg.icon { width: 1.5rem; height: 1.5rem; flex: none; }
 .art-body { padding: var(--s4); border-bottom: 1px solid var(--line); }
 .art-body .blank { height: 0.75em; }
 .replies-head { padding: var(--s3) var(--s4); }
-.reply { padding: var(--s2) var(--s4); contain: layout paint; }
+.reply { padding: var(--s2) var(--s4); contain: layout paint; content-visibility: auto; contain-intrinsic-size: auto 3.5rem; }
 .reply .t { line-height: 1.5; }
 .tag { width: 1.75rem; height: 1.75rem; border-radius: 999px; display: grid; place-items: center; font-size: 0.8125rem; font-weight: 650; background: var(--chip); color: var(--muted); }
 .tag-push { color: var(--up); }

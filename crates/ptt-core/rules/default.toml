@@ -187,23 +187,60 @@ source = "mbbsd/edit.c edit_quote_into()"
 id = "post_done"
 contains = "順利貼出佈告"
 
+# 我的最愛：加入看板（2026-12-14 PTT2 實測：「請輸入欲加入的看板名稱(按空白鍵自動搜尋)：」）、刪除確認（「你確定刪除嗎? [N/y]」）
+[[prompt]]
+id = "add_favorite"
+starts_with = "請輸入欲加入的看板名稱"
+source = "mbbsd/fav.c"
+
+# 修文：有自己的留言時先問「編輯: [1] 文章內文 [2] 我的留言 [q] 取消: 」
+[[prompt]]
+id = "edit_choice"
+contains = "[1] 文章內文"
+source = "mbbsd/bbs.c edit_post()"
+
+# 會花到 Ptt 幣的動作（扣稿費、自刪清潔費）：放確認刪除前面，避免誤當成免費確認
+[[prompt]]
+id = "edit_title_fee"
+contains = "修改此標題需扣除"
+source = "mbbsd/bbs.c edit_post() / edit_title()"
+
+[[prompt]]
+id = "delete_fee"
+contains = "刪除此文要 "
+source = "mbbsd/bbs.c del_post()"
+
+# 刪文／刪最愛的確認提示（2026-12-14 PTT2 實測最愛：「你確定刪除嗎? [N/y]」；刪文：「請確定移除(Y/N/R修改標題)?[N]」）
+[[prompt]]
+id = "confirm_delete"
+starts_with = "你確定刪除嗎"
+
+[[prompt]]
+id = "confirm_delete"
+starts_with = "請確定移除"
+source = "mbbsd/bbs.c del_post()"
+
+[[prompt]]
+id = "confirm_delete"
+starts_with = "確定要刪除嗎"
+
 # 看板內搜尋的輸入列（mbbsd/read.c）：「搜尋標題: 」「搜尋作者: 」「搜尋推文數高於多少…」「搜尋文章代碼(AID): #」，
-# 已在搜尋模式時是「增加條件 …」
+# 已在搜尋模式時是「增加條件 …」。用 starts_with 避免文章標題含有「搜尋標題」等字樣時誤判
 [[prompt]]
 id = "search_input"
-contains = "搜尋標題"
+starts_with = "搜尋標題"
 
 [[prompt]]
 id = "search_input"
-contains = "搜尋作者"
+starts_with = "搜尋作者"
 
 [[prompt]]
 id = "search_input"
-contains = "高於多少"
+starts_with = "搜尋推文數高於多少"
 
 [[prompt]]
 id = "search_input"
-contains = "搜尋文章代碼"
+starts_with = "搜尋文章代碼"
 
 [[prompt]]
 id = "search_input"
@@ -248,6 +285,14 @@ contains = "程式耗用過多"
 [[prompt]]
 id = "please_wait"
 contains = "請稍候"
+
+[[prompt]]
+id = "please_wait"
+contains = "正在載入檔案"
+
+[[prompt]]
+id = "please_wait"
+contains = "正在檢查檔案"
 
 [[prompt]]
 id = "press_any_key"

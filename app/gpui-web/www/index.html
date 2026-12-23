@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>PinTT Web · GPUI WebGPU / WebGL2</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000; color: #eef2f8;
+    font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif;
+  }
+  #loading {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    background: #000; z-index: 10; font-size: 14px; color: #8b95aa;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<div id="loading">正在初始化 PinTT GPUI WebAssembly（WebGPU / WebGL2）…</div>
+<script type="module">
+  // 允許 F12 / DevTools 與重新整理快捷鍵穿透，不被 GPUI Web 的 keydown preventDefault 攔截
+  window.addEventListener('keydown', (e) => {
+    const k = (e.key || '').toUpperCase();
+    const isDevTools =
+      e.key === 'F12' ||
+      ((e.ctrlKey || e.metaKey) && e.shiftKey && (k === 'I' || k === 'J' || k === 'C')) ||
+      (e.metaKey && e.altKey && (k === 'I' || k === 'J' || k === 'C'));
+    const isReload = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && k === 'R');
+    if (isDevTools || isReload) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
+  import init from './pintt_web.js';
+  init().then(() => {
+    const el = document.getElementById('loading');
+    if (el) el.remove();
+  }).catch(err => {
+    const el = document.getElementById('loading');
+    if (el) el.textContent = '啟動失敗：' + err;
+    console.error(err);
+  });
+</script>
+</body>
+</html>

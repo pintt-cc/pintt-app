@@ -54,6 +54,81 @@ pub fn valid_pid(pid: &str) -> bool {
     RE_PID.is_match(pid)
 }
 
+/// 網址查詢字串的編碼（中文標題放進 ?q=）
+pub fn query_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// 網頁版看板搜尋的查詢：同標題（thread:）、同作者（author:）、關鍵字
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebQuery {
+    Thread(String),
+    Author(String),
+    Keyword(String),
+}
+
+impl WebQuery {
+    pub fn q(&self) -> String {
+        match self {
+            WebQuery::Thread(t) => format!("thread:{}", base_title(t)),
+            WebQuery::Author(a) => format!("author:{}", a.split_whitespace().next().unwrap_or("")),
+            WebQuery::Keyword(k) => k.clone(),
+        }
+    }
+}
+
+/// 同主題串的標題：拿掉開頭的「Re: 」「Fw: 」（可能有好幾個）
+pub fn base_title(t: &str) -> &str {
+    let mut t = t.trim();
+    loop {
+        let lower = t.get(..3).map(|p| p.to_ascii_lowercase());
+        match lower.as_deref() {
+            Some("re:") | Some("fw:") => t = t[3..].trim_start(),
+            _ => return t,
+        }
+    }
+}
+
+/// 熱門看板（www.ptt.cc/bbs/hotboards.html）的一列
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotBoard {
+    pub name: String,
+    /// 正在看板上的人數
+    pub users: u32,
+    /// 分類（綜合、閒談…）
+    pub class: String,
+    /// 看板標題（◎[八卦] …）
+    pub title: String,
+}
+
+static S_HOT_ENT: LazyLock<Selector> = LazyLock::new(|| sel("div.b-ent"));
+static S_HOT_NAME: LazyLock<Selector> = LazyLock::new(|| sel("div.board-name"));
+static S_HOT_NUSER: LazyLock<Selector> = LazyLock::new(|| sel("div.board-nuser"));
+static S_HOT_CLASS: LazyLock<Selector> = LazyLock::new(|| sel("div.board-class"));
+static S_HOT_TITLE: LazyLock<Selector> = LazyLock::new(|| sel("div.board-title"));
+
+/// 熱門看板頁 → 看板（依網頁順序，人多的在前）
+pub fn parse_hotboards(html: &str) -> Vec<HotBoard> {
+    let doc = Html::parse_document(html);
+    let text = |e: ElementRef, s: &Selector| e.select(s).next().map(text_of).unwrap_or_default();
+    doc.select(&S_HOT_ENT)
+        .filter_map(|e| {
+            let name = text(e, &S_HOT_NAME);
+            valid_board(&name).then(|| HotBoard {
+                users: text(e, &S_HOT_NUSER).trim().parse().unwrap_or(0),
+                class: text(e, &S_HOT_CLASS),
+                title: text(e, &S_HOT_TITLE),
+                name,
+            })
+        })
+        .collect()
+}
+
 /// 一頁看板列表與「上頁」的頁碼
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexPage {
@@ -125,25 +200,117 @@ pub fn parse_index(html: &str, board_hint: &str) -> IndexPage {
 }
 
 /// 文章頁：標頭、內文（※ 開頭為系統訊息）、推文；作者夾在推文之間的文字依順序放在推文裡
+/// 解析裸露的文字形式推文行（「推 帳號: 內容 [IP] MM/DD HH:MM」）。
+/// 作者編輯文章或替推文加上底色標記（如發錢文）時，PTT 網頁版會把受影響的推文
+/// 脫離 `div.push` 直接輸出成純文字／裸露 `<span>` 行。
+fn parse_text_push_line(line: &str) -> Option<Reply> {
+    let line = line.trim_end();
+    let tag = line.chars().next().filter(|c| matches!(c, '推' | '噓' | '→'))?;
+    let rest = line[tag.len_utf8()..].strip_prefix(' ')?;
+    let (user, rest) = rest.split_once(':')?;
+    let user = user.trim();
+    if !(2..=12).contains(&user.len()) || !user.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if rest.len() < 11 || !line.is_char_boundary(line.len() - 11) {
+        return None;
+    }
+    let time = &line[line.len() - 11..];
+    let tb = time.as_bytes();
+    let valid_time = tb.len() == 11
+        && tb[2] == b'/'
+        && tb[5] == b' '
+        && tb[8] == b':'
+        && [0, 1, 3, 4, 6, 7, 9, 10].iter().all(|&i| tb[i].is_ascii_digit());
+    if !valid_time {
+        return None;
+    }
+    let is_ipv4 = |t: &str| {
+        let mut n = 0;
+        t.split('.').all(|p| {
+            n += 1;
+            (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|v| v <= 255)
+        }) && n == 4
+    };
+    let before = rest[..rest.len() - 11].trim_end();
+    let (content, ip) = match before.rsplit_once(char::is_whitespace) {
+        Some((c, t)) if is_ipv4(t) => (c, Some(t.to_string())),
+        None if is_ipv4(before) => ("", Some(before.to_string())),
+        _ => (before, None),
+    };
+    let kind = match tag {
+        '推' => "push",
+        '噓' => "boo",
+        _ => "arrow",
+    };
+    Some(Reply {
+        kind: kind.into(),
+        user: user.to_string(),
+        text: content.trim().to_string(),
+        time: time.to_string(),
+        ip,
+        floor: None,
+        removed: false,
+    })
+}
+
+fn push_text_line(replies: &mut Vec<Reply>, l: &str) {
+    if let Some(r) = parse_text_push_line(l) {
+        replies.push(r);
+        return;
+    }
+    let l = l.trim();
+    if l.is_empty() {
+        return;
+    }
+    // 「轉錄至看板 X                        12/13 08:41」中間一長串空白縮成兩格
+    let mut text = String::new();
+    let mut spaces = 0;
+    for c in l.chars() {
+        if c == ' ' {
+            spaces += 1;
+            if spaces <= 2 {
+                text.push(c);
+            }
+        } else {
+            spaces = 0;
+            text.push(c);
+        }
+    }
+    let kind = if text.starts_with('※') { "meta" } else { "note" };
+    replies.push(Reply { kind: kind.into(), user: String::new(), text, time: String::new(), ip: None, floor: None, removed: false });
+}
+
 pub fn parse_article(html: &str) -> Option<Article> {
     let doc = Html::parse_document(html);
     let main = doc.select(&S_MAIN).next()?;
     let (mut author, mut nick, mut board, mut title, mut time) = (String::new(), String::new(), String::new(), String::new(), String::new());
     let mut body_text = String::new();
     let mut replies: Vec<Reply> = Vec::new();
-    let plain = |kind: &str, text: &str| Reply { kind: kind.into(), user: String::new(), text: text.into(), time: String::new(), ip: None, floor: None, removed: false };
-    let add_text = |replies: &mut Vec<Reply>, body: &mut String, t: &str| {
+    // 推文之間的文字（作者的註解、※ 轉錄／編輯紀錄）：一行常由好幾個 <span> 組成，先接起來，遇到換行才算一行
+    let mut pending = String::new();
+    fn emit_lines(replies: &mut Vec<Reply>, pending: &mut String, all: bool) {
+        while let Some(i) = pending.find('\n') {
+            let line: String = pending[..i].to_string();
+            pending.drain(..=i);
+            push_text_line(replies, &line);
+        }
+        if all {
+            push_text_line(replies, pending);
+            pending.clear();
+        }
+    }
+    let add_text = |replies: &mut Vec<Reply>, body: &mut String, pending: &mut String, t: &str| {
         if replies.is_empty() {
             body.push_str(t);
         } else {
-            for l in t.split('\n').map(str::trim_end).filter(|l| !l.trim().is_empty()) {
-                replies.push(plain(if l.starts_with('※') { "meta" } else { "note" }, l));
-            }
+            pending.push_str(t);
+            emit_lines(replies, pending, false);
         }
     };
     for node in main.children() {
         match node.value() {
-            Node::Text(t) => add_text(&mut replies, &mut body_text, t),
+            Node::Text(t) => add_text(&mut replies, &mut body_text, &mut pending, t),
             Node::Element(_) => {
                 let el = ElementRef::wrap(node).expect("element");
                 let classes: Vec<&str> = el.value().classes().collect();
@@ -163,6 +330,7 @@ pub fn parse_article(html: &str) -> Option<Article> {
                         _ => {}
                     }
                 } else if classes.contains(&"push") {
+                    emit_lines(&mut replies, &mut pending, true);
                     let Some(user) = el.select(&S_PUSH_USER).next().map(text_of).filter(|u| !u.is_empty()) else { continue };
                     let tag = el.select(&S_PUSH_TAG).next().map(text_of).unwrap_or_default();
                     let content: String = el.select(&S_PUSH_CONTENT).next().map(|c| c.text().collect()).unwrap_or_default();
@@ -187,15 +355,42 @@ pub fn parse_article(html: &str) -> Option<Article> {
                     // ptt.cc 自動產生的圖片預覽，不屬於原文
                 } else {
                     let t: String = el.text().collect();
-                    add_text(&mut replies, &mut body_text, &t);
+                    add_text(&mut replies, &mut body_text, &mut pending, &t);
                 }
             }
             _ => {}
         }
     }
-    let mut body: Vec<Line> = body_text
-        .trim_start_matches('\n')
-        .split('\n')
+    emit_lines(&mut replies, &mut pending, true);
+    // 若系統頁尾（最後一行 ※ 發信站:/※ 文章網址:/※ 轉錄者:）之後有裸露推文行（例如發錢文開頭推文被加底色標記，
+    // 在第一個 div.push 之前），把它們從內文提到推文區最前面
+    let raw_lines: Vec<&str> = body_text.trim_start_matches('\n').split('\n').collect();
+    let footer_end = raw_lines
+        .iter()
+        .rposition(|l| l.starts_with("※ 發信站:") || l.starts_with("※ 文章網址:") || l.starts_with("※ 轉錄者:"));
+    let mut leading_replies: Vec<Reply> = Vec::new();
+    let mut kept_lines: Vec<&str> = Vec::with_capacity(raw_lines.len());
+    let mut in_text_pushes = false;
+    for (idx, l) in raw_lines.into_iter().enumerate() {
+        if in_text_pushes || footer_end.is_some_and(|fe| idx > fe) {
+            if let Some(r) = parse_text_push_line(l) {
+                leading_replies.push(r);
+                in_text_pushes = true;
+                continue;
+            }
+            if in_text_pushes {
+                push_text_line(&mut leading_replies, l);
+                continue;
+            }
+        }
+        kept_lines.push(l);
+    }
+    if !leading_replies.is_empty() {
+        leading_replies.extend(replies);
+        replies = leading_replies;
+    }
+    let mut body: Vec<Line> = kept_lines
+        .into_iter()
         .map(|l| if l.trim_start().starts_with('※') { Line::Meta(l.trim().to_string()) } else { Line::Body(l.trim_end().to_string()) })
         .collect();
     while matches!(body.last(), Some(Line::Body(s)) if s.trim().is_empty()) {
@@ -250,6 +445,14 @@ mod fetch {
             .with_no_client_auth())
     }
 
+    /// HTTP 客戶端（照實標示 User-Agent；Android 用自帶的根憑證）。網頁版與圖片下載共用
+    pub fn http_client(user_agent: &str, timeout: Duration) -> Result<reqwest::Client, Error> {
+        let builder = reqwest::Client::builder().user_agent(user_agent).timeout(timeout);
+        #[cfg(target_os = "android")]
+        let builder = builder.use_preconfigured_tls(android_tls()?);
+        builder.build().map_err(|e| Error::Http(e.to_string()))
+    }
+
     pub struct Fetcher {
         http: reqwest::Client,
         last: tokio::sync::Mutex<Option<Instant>>,
@@ -258,10 +461,7 @@ mod fetch {
     impl Fetcher {
         /// `user_agent`：照實標示（品牌設定），例如「PinTT/0.1 (+https://pintt.cc)」
         pub fn new(user_agent: &str) -> Result<Fetcher, Error> {
-            let builder = reqwest::Client::builder().user_agent(user_agent).timeout(Duration::from_secs(20));
-            #[cfg(target_os = "android")]
-            let builder = builder.use_preconfigured_tls(android_tls()?);
-            let http = builder.build().map_err(|e| Error::Http(e.to_string()))?;
+            let http = http_client(user_agent, Duration::from_secs(20))?;
             Ok(Fetcher { http, last: tokio::sync::Mutex::new(None) })
         }
 
@@ -330,6 +530,36 @@ mod fetch {
             Ok(page)
         }
 
+        /// 看板裡搜尋（網頁版的 /bbs/板/search）：同標題、同作者、關鍵字；page 從 1 開始
+        pub async fn search(&self, board: &str, query: &WebQuery, page: u32, over18: bool) -> Result<IndexPage, Error> {
+            if !valid_board(board) {
+                return Err(Error::BadName);
+            }
+            let q = query.q();
+            if q.trim().is_empty() || q.ends_with(':') {
+                return Err(Error::BadName);
+            }
+            let path = format!("/bbs/{board}/search?page={}&q={}", page.max(1), query_encode(&q));
+            let html = self.get(&path, over18).await?;
+            if !html.contains("r-list-container") {
+                return Err(Error::Unexpected);
+            }
+            // 搜尋結果本來就是新的在上面（看板列表是舊的在上面，parse_index 會反過來）：轉回來
+            let mut p = parse_index(&html, board);
+            p.list.items.reverse();
+            Ok(p)
+        }
+
+        /// 熱門看板
+        pub async fn hot_boards(&self) -> Result<Vec<HotBoard>, Error> {
+            let html = self.get("/bbs/hotboards.html", false).await?;
+            let list = parse_hotboards(&html);
+            if list.is_empty() {
+                return Err(Error::Unexpected);
+            }
+            Ok(list)
+        }
+
         pub async fn article(&self, board: &str, pid: &str, over18: bool) -> Result<Article, Error> {
             if !valid_board(board) || !valid_pid(pid) {
                 return Err(Error::BadName);
@@ -342,5 +572,36 @@ mod fetch {
         pub async fn raw(&self, path: &str, over18: bool) -> Result<String, Error> {
             self.get(path, over18).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlighted_pushes_before_first_div_push() {
+        let html = r#"<div id="main-content"><div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">DKEE (D)</span></div><div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[閒聊] 發錢</span></div><div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Mon Dec 14 13:40:00 2026</span></div>發30Px100樓
+
+--
+<span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.25.223.82 (臺灣)
+</span><span class="f2">※ 文章網址: <a href="https://www.ptt.cc/bbs/C_Chat/M.1797226854.A.5C1.html">https://www.ptt.cc/bbs/C_Chat/M.1797226854.A.5C1.html</a>
+</span><span class="hl">推 </span><span class="f3 b1 hl">gsock</span><span class="f3">: 賀                                                      </span> 12/14 13:41
+<span class="f1 hl">→ </span><span class="f3 b1 hl">igfyv16</span><span class="f3">: 好 但課金系統修好了嗎                                 </span> 12/14 13:41 
+<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">anumber</span><span class="f3 push-content">: 好好好</span><span class="push-ipdatetime"> 12/14 13:44
+</span></div><span class="hl">推 </span><span class="f3 b1 hl">Iamtheking</span><span class="f3">: 讚                                                 </span> 12/14 13:45
+<span class="f1 hl">＠ 以上底色標記100位，每人30P(稅前)發送完成!  by PTT Star 4.0.0 Beta 16</span>
+<span class="f2">※ 編輯: DKEE (114.25.223.82 臺灣), 12/14/2026 16:42:59
+</span></div>"#;
+        let a = parse_article(html).unwrap();
+        let body_joined: String = a.body.iter().map(|l| match l { Line::Body(s) | Line::Meta(s) => s.as_str(), _ => "" }).collect::<Vec<_>>().join("\n");
+        assert!(!body_joined.contains("gsock") && !body_joined.contains("igfyv16"), "{body_joined}");
+        assert_eq!(a.replies.len(), 6);
+        assert_eq!((a.replies[0].kind.as_str(), a.replies[0].user.as_str(), a.replies[0].text.as_str()), ("push", "gsock", "賀"));
+        assert_eq!((a.replies[1].kind.as_str(), a.replies[1].user.as_str(), a.replies[1].text.as_str()), ("arrow", "igfyv16", "好 但課金系統修好了嗎"));
+        assert_eq!((a.replies[2].kind.as_str(), a.replies[2].user.as_str()), ("push", "anumber"));
+        assert_eq!((a.replies[3].kind.as_str(), a.replies[3].user.as_str(), a.replies[3].text.as_str()), ("push", "Iamtheking", "讚"));
+        assert_eq!(a.replies[4].kind.as_str(), "note");
+        assert_eq!(a.replies[5].kind.as_str(), "meta");
     }
 }

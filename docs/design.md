@@ -16,7 +16,10 @@
 
 ## 連線
 
-- 只用 SSH 連 `bbs@ptt.cc:22`。不偽造 Origin 去連 WebSocket。
+- 優先用 SSH 連 `bbs@ptt.cc:22`。
+- 22 埠被網路擋住（連不上）時，才改走 PTT 官方網頁版用的 WebSocket（`wss://ws.ptt.cc/bbs`，443 埠，見 `ws.rs`）。
+  那個入口要求 `Origin: https://term.ptt.cc`，備援連線會帶這個標頭：這是刻意的決定，也是 App 唯一不照實標示來源的地方，README 有對使用者說明。
+  其他情況（SSH 連得上、主機金鑰不符、帳密錯誤）都不走備援。
 - 主機金鑰一定要比對已知指紋，不符就中止。只有 `ptt-cli probe` 可以不比對（取得指紋用）。
 - 登入時帳號後加「,」，PTT 登入後改送 UTF-8。
 

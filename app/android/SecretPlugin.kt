@@ -2,6 +2,7 @@
 // 密碼用 Android Keystore 裡的 AES-256-GCM 金鑰加密後，才存進 App 私有的 SharedPreferences。
 // 金鑰由系統保管、不能匯出（有硬體安全模組的手機就放在硬體裡），別的 App 讀不到，也不會跟著備份走：
 // 備份還原到新手機時解不開，這裡就當作沒記住、把舊資料刪掉，使用者重新輸入密碼即可。
+// Keystore 的操作在某些手機上要幾百毫秒（硬體安全模組），所以都丟到背景的單一執行緒做：不卡畫面，也不會同時產生兩把金鑰。
 // Rust 端見 app/src-tauri/src/secret.rs。套件名稱要和 brand/brand.json 的 identifier 一致（腳本會換掉第一行）。
 package cc.pintt.app
 
@@ -17,6 +18,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.security.KeyStore
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -37,6 +39,7 @@ class SetArgs {
 class SecretPlugin(private val activity: Activity) : Plugin(activity) {
   private val alias = "app-secret"
   private val prefs by lazy { activity.getSharedPreferences("secret", Context.MODE_PRIVATE) }
+  private val worker = Executors.newSingleThreadExecutor()
 
   /** Keystore 裡的金鑰；第一次用時產生 */
   private fun key(): SecretKey {
@@ -55,7 +58,7 @@ class SecretPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** 加密後存起來：存的是「12 位元組 IV + 密文」的 Base64 */
   @Command
-  fun set(invoke: Invoke) {
+  fun set(invoke: Invoke) = worker.execute {
     try {
       val a = invoke.parseArgs(SetArgs::class.java)
       val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -70,7 +73,7 @@ class SecretPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** 回傳 { value }；沒有記住、或解不開（例如從備份還原）就沒有 value */
   @Command
-  fun get(invoke: Invoke) {
+  fun get(invoke: Invoke) = worker.execute {
     val ret = JSObject()
     try {
       val a = invoke.parseArgs(KeyArgs::class.java)
@@ -91,9 +94,13 @@ class SecretPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun delete(invoke: Invoke) {
-    val a = invoke.parseArgs(KeyArgs::class.java)
-    prefs.edit().remove(a.key).apply()
-    invoke.resolve()
+  fun delete(invoke: Invoke) = worker.execute {
+    try {
+      val a = invoke.parseArgs(KeyArgs::class.java)
+      prefs.edit().remove(a.key).apply()
+      invoke.resolve()
+    } catch (e: Exception) {
+      invoke.reject("無法刪除記住的密碼：${e.javaClass.simpleName}")
+    }
   }
 }

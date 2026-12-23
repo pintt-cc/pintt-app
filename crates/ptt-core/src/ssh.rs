@@ -68,6 +68,10 @@ impl Session {
         let handler = Handler { pins: pins.to_vec(), seen: seen.clone() };
         let config = Arc::new(client::Config {
             inactivity_timeout: Some(Duration::from_secs(600)),
+            // 每 30 秒確認一次對方還在：手機切到背景、換網路時連線常被默默掐掉，
+            // 連續 3 次沒回應就當成斷線（App 會自動重新登入），不必等到下一個操作逾時
+            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_max: 3,
             ..Default::default()
         });
         // 自己先建 TCP 連線並限時：被防火牆默默丟掉封包時，系統預設要等兩分鐘才放棄

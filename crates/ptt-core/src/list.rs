@@ -123,8 +123,36 @@ pub fn parse(lines: &[String]) -> Option<ArticleList> {
     Some(ArticleList { board, items })
 }
 
+impl ListItem {
+    /// 已被刪除的文章：列表上還有一列（作者「-」，標題「(本文已被刪除) [帳號]」或「(已被某人刪除) <帳號>」），
+    /// 但已經打不開。介面照樣顯示，點了直接說明，不去讀
+    pub fn deleted(&self) -> bool {
+        let t = self.title.trim_start();
+        self.author == "-" || t.starts_with("(本文已被刪除)") || (t.starts_with("(已被") && t.contains("刪除)"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deleted_rows() {
+        let item = |author: &str, title: &str| ListItem {
+            number: Some(1),
+            pid: None,
+            pinned: false,
+            cursor: false,
+            mark: ' ',
+            net: 0,
+            date: "12/13".into(),
+            author: author.into(),
+            kind: String::new(),
+            title: title.into(),
+        };
+        assert!(item("-", "(本文已被刪除) [abc]").deleted());
+        assert!(item("abc", "(已被moderator刪除) <abc> 違規").deleted());
+        assert!(!item("abc", "[問題] 刪除的文章怎麼救").deleted());
+    }
+
     use super::*;
 
     #[test]

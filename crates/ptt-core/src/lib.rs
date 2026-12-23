@@ -14,17 +14,25 @@ pub mod article;
 pub mod boards;
 pub mod cols;
 pub mod list;
+pub mod rich;
 pub mod mail;
 pub mod rules_update;
 pub mod screen;
 pub mod term;
 pub mod web;
 
+/// 網頁版與圖片下載用的 HTTP 函式庫（App 跟著用同一版）
+#[cfg(feature = "web")]
+pub use reqwest;
+
 #[cfg(feature = "session")]
 pub mod session;
 
 #[cfg(feature = "ssh")]
 pub mod ssh;
+
+#[cfg(feature = "ssh")]
+pub mod ws;
 
 #[cfg(feature = "store")]
 pub mod store;

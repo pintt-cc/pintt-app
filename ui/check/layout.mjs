@@ -1,5 +1,6 @@
 // 自動爆版檢查：用無介面瀏覽器打開每個畫面，在多種寬度與字體大小下量測，抓出排版問題。
 // 用法（在 Playwright 容器裡）：node check/layout.mjs   規則見 docs/ui.md
+// Windows：PW_CHANNEL=msedge node check/layout.mjs（用系統的 Edge 與中文字型）
 import { chromium } from "playwright";
 import http from "node:http";
 import fs from "node:fs";
@@ -97,7 +98,8 @@ function inspect() {
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
-const browser = await chromium.launch();
+// PW_CHANNEL=msedge：用系統裝的 Edge（例如在 Windows 上用 Windows 的中文字型檢查，不另外下載瀏覽器）
+const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
 
 // 先檢查「檢查程式」本身：故意寫壞的頁面一定要抓到每一種問題
 {
